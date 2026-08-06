@@ -12,6 +12,7 @@ import java.util.Random;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import bank.service.AadhaarParserService;
+import bank.service.AadhaarVerificationService;
 import bank.service.DocumentService;
 import bank.service.FaceVerificationService;
 import bank.service.EmailService;
@@ -25,11 +26,16 @@ public class CreateAccountFrame extends JFrame {
     private JPasswordField passwordField;
     private JComboBox<String> genderCombo;
     private JLabel documentStatusLabel;
+    private JLabel aadhaarVerificationStatusLabel;
     private JLabel verificationStatusLabel;
+    private JButton verifyAadhaarButton;
     private JButton verifyFaceButton;
     private JButton submitButton;
     private File selectedDocument;
     private JsonNode extractedAccountData;
+    private AadhaarParserService.AadhaarData lastExtractedAadhaarData;
+    private boolean aadhaarVerified;
+    private AadhaarVerificationService.AadhaarMasterRecord masterRecord;
     private boolean faceVerified;
     private double faceMatchScore;
 
@@ -93,25 +99,41 @@ public class CreateAccountFrame extends JFrame {
         addFormField(mainPanel, gbc, "User ID (after face verify):", userIdField, 10);
         addFormField(mainPanel, gbc, "Password (after face verify):", passwordField, 11);
 
+        // ── Stage 1: Aadhaar Verification against Master DB ──
         gbc.gridx = 0; gbc.gridy = 12; gbc.gridwidth = 2;
-        verifyFaceButton = new JButton("Verify Face with Webcam");
+        verifyAadhaarButton = new JButton("Step 1: Verify Aadhaar Against Master Database");
+        verifyAadhaarButton.setEnabled(false);
+        verifyAadhaarButton.setFont(new Font("Arial", Font.BOLD, 13));
+        verifyAadhaarButton.addActionListener(e -> verifyAadhaarAgainstMaster());
+        mainPanel.add(verifyAadhaarButton, gbc);
+
+        gbc.gridy = 13;
+        aadhaarVerificationStatusLabel = new JLabel("Upload Aadhaar document to begin verification.");
+        aadhaarVerificationStatusLabel.setFont(new Font("Arial", Font.ITALIC, 12));
+        mainPanel.add(aadhaarVerificationStatusLabel, gbc);
+
+        // ── Stage 2: Face Verification ──
+        gbc.gridy = 14;
+        verifyFaceButton = new JButton("Step 2: Verify Face with Webcam");
         verifyFaceButton.setEnabled(false);
+        verifyFaceButton.setFont(new Font("Arial", Font.BOLD, 13));
         verifyFaceButton.addActionListener(e -> verifyFaceFromWebcam());
         mainPanel.add(verifyFaceButton, gbc);
 
-        gbc.gridy = 13;
-        verificationStatusLabel = new JLabel("Face verification required before account creation.");
+        gbc.gridy = 15;
+        verificationStatusLabel = new JLabel("Aadhaar verification must pass before face verification.");
+        verificationStatusLabel.setFont(new Font("Arial", Font.ITALIC, 12));
         mainPanel.add(verificationStatusLabel, gbc);
         
         // Submit button
-        gbc.gridx = 0; gbc.gridy = 14; gbc.gridwidth = 2;
+        gbc.gridx = 0; gbc.gridy = 16; gbc.gridwidth = 2;
         submitButton = new JButton("Create Account");
         submitButton.setEnabled(false);
         submitButton.addActionListener(e -> createAccount());
         mainPanel.add(submitButton, gbc);
         
         // Back button
-        gbc.gridy = 15;
+        gbc.gridy = 17;
         JButton backButton = new JButton("Back to Login");
         backButton.addActionListener(e -> {
             new LoginFrame().setVisible(true);
@@ -161,6 +183,7 @@ public class CreateAccountFrame extends JFrame {
                 // Step 2: Use Aadhaar parser service to extract personal data directly from text
                 System.out.println("DEBUG: Parsing Aadhaar data...");
                 AadhaarParserService.AadhaarData aadhaarData = AadhaarParserService.parseAadhaarText(extractedText);
+                lastExtractedAadhaarData = aadhaarData; // Save for Aadhaar verification
                 System.out.println("DEBUG: Aadhaar parsing completed.");
                 System.out.println("DEBUG: Extracted - Name: " + aadhaarData.name + ", DOB: " + aadhaarData.dob + ", Aadhaar: " + aadhaarData.aadhaarNumber);
                 
@@ -189,6 +212,7 @@ public class CreateAccountFrame extends JFrame {
                         "Error extracting document data: " + e.getMessage() + "\n\nPlease ensure:\n1. Document is a valid Aadhaar\n2. Image quality is good\n3. All fields are clearly visible",
                         "Extraction Error", JOptionPane.ERROR_MESSAGE);
                     documentStatusLabel.setText("Failed to extract data from: " + selectedDocument.getName());
+                    verifyAadhaarButton.setEnabled(false);
                     verifyFaceButton.setEnabled(false);
                 });
             }
@@ -210,10 +234,11 @@ public class CreateAccountFrame extends JFrame {
             String gender = extractedAccountData.has("gender") ? extractedAccountData.get("gender").asText("Male") : "Male";
             genderCombo.setSelectedItem(gender.equals("Female") ? "Female" : "Male");
             
-            documentStatusLabel.setText("✓ Document processed successfully!");
+            documentStatusLabel.setText("✓ Document processed successfully! Now verify against Aadhaar Master Database.");
             documentStatusLabel.setForeground(new Color(0, 150, 0));
-            verifyFaceButton.setEnabled(true);
-            verificationStatusLabel.setText("Document uploaded. Click 'Verify Face with Webcam' to continue.");
+            verifyAadhaarButton.setEnabled(true);
+            aadhaarVerificationStatusLabel.setText("Click 'Verify Aadhaar Against Master Database' to proceed.");
+            aadhaarVerificationStatusLabel.setForeground(new Color(0, 100, 200));
         } else {
             documentStatusLabel.setText("Failed to populate form fields");
             documentStatusLabel.setForeground(Color.RED);
@@ -221,6 +246,15 @@ public class CreateAccountFrame extends JFrame {
     }
 
     private void resetVerificationState() {
+        // Reset Aadhaar verification state
+        aadhaarVerified = false;
+        masterRecord = null;
+        lastExtractedAadhaarData = null;
+        verifyAadhaarButton.setEnabled(false);
+        aadhaarVerificationStatusLabel.setText("Upload Aadhaar document to begin verification.");
+        aadhaarVerificationStatusLabel.setForeground(Color.DARK_GRAY);
+
+        // Reset face verification state
         faceVerified = false;
         faceMatchScore = 0.0;
         userIdField.setText("");
@@ -229,7 +263,86 @@ public class CreateAccountFrame extends JFrame {
         passwordField.setEnabled(false);
         submitButton.setEnabled(false);
         verifyFaceButton.setEnabled(false);
-        verificationStatusLabel.setText("Face verification required before account creation.");
+        verificationStatusLabel.setText("Aadhaar verification must pass before face verification.");
+        verificationStatusLabel.setForeground(Color.DARK_GRAY);
+    }
+
+    /**
+     * Stage 1: Verify extracted Aadhaar data against the Aadhaar Master Database.
+     * Only after this passes can face verification proceed.
+     */
+    private void verifyAadhaarAgainstMaster() {
+        if (lastExtractedAadhaarData == null) {
+            JOptionPane.showMessageDialog(this, "Please upload an Aadhaar document first.");
+            return;
+        }
+
+        verifyAadhaarButton.setEnabled(false);
+        aadhaarVerificationStatusLabel.setText("Verifying Aadhaar against Master Database...");
+        aadhaarVerificationStatusLabel.setForeground(new Color(0, 100, 200));
+
+        new Thread(() -> {
+            try {
+                System.out.println("DEBUG: Starting Aadhaar verification for: " + lastExtractedAadhaarData.aadhaarNumber);
+
+                AadhaarVerificationService.VerificationResult result =
+                    AadhaarVerificationService.verifyAadhaar(lastExtractedAadhaarData);
+
+                System.out.println("DEBUG: Aadhaar verification result: verified=" + result.verified
+                    + ", message=" + result.message
+                    + ", mismatches=" + result.mismatchedFields);
+
+                SwingUtilities.invokeLater(() -> {
+                    // Show the verification dialog
+                    AadhaarVerificationDialog dialog = new AadhaarVerificationDialog(
+                        CreateAccountFrame.this, result, lastExtractedAadhaarData);
+                    dialog.setVisible(true);
+
+                    if (result.verified && dialog.isAcknowledged()) {
+                        // Aadhaar verification passed — enable face verification
+                        aadhaarVerified = true;
+                        masterRecord = result.masterRecord;
+                        aadhaarVerificationStatusLabel.setText(
+                            "✓ Aadhaar Verification Successful — Original Document Verified.");
+                        aadhaarVerificationStatusLabel.setForeground(new Color(0, 150, 0));
+                        verifyAadhaarButton.setEnabled(false); // Already verified
+
+                        // Enable face verification (Stage 2)
+                        verifyFaceButton.setEnabled(true);
+                        verificationStatusLabel.setText(
+                            "Aadhaar verified! Click 'Verify Face with Webcam' to continue.");
+                        verificationStatusLabel.setForeground(new Color(0, 100, 200));
+                    } else {
+                        // Aadhaar verification failed
+                        aadhaarVerified = false;
+                        masterRecord = null;
+
+                        if (result.masterRecord == null) {
+                            aadhaarVerificationStatusLabel.setText(
+                                "✗ Aadhaar Verification Failed — Aadhaar not found in Master Database.");
+                        } else {
+                            String mismatchSummary = String.join(", ", result.mismatchedFields);
+                            aadhaarVerificationStatusLabel.setText(
+                                "✗ Aadhaar Verification Failed — " + mismatchSummary);
+                        }
+                        aadhaarVerificationStatusLabel.setForeground(new Color(200, 30, 30));
+                        verifyAadhaarButton.setEnabled(true); // Allow retry
+                        verifyFaceButton.setEnabled(false);
+                        verificationStatusLabel.setText(
+                            "Aadhaar verification must pass before face verification.");
+                    }
+                });
+            } catch (Exception e) {
+                System.out.println("ERROR: Aadhaar verification failed: " + e.getMessage());
+                e.printStackTrace();
+                SwingUtilities.invokeLater(() -> {
+                    aadhaarVerificationStatusLabel.setText(
+                        "✗ Aadhaar verification error: " + e.getMessage());
+                    aadhaarVerificationStatusLabel.setForeground(Color.RED);
+                    verifyAadhaarButton.setEnabled(true);
+                });
+            }
+        }).start();
     }
 
     private void verifyFaceFromWebcam() {
@@ -238,8 +351,16 @@ public class CreateAccountFrame extends JFrame {
             return;
         }
 
+        if (!aadhaarVerified) {
+            JOptionPane.showMessageDialog(this,
+                "Aadhaar verification must pass before face verification.",
+                "Aadhaar Verification Required", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
         verifyFaceButton.setEnabled(false);
         verificationStatusLabel.setText("Opening webcam for formal photo capture...");
+        verificationStatusLabel.setForeground(new Color(0, 100, 200));
 
         new Thread(() -> {
             try {
@@ -332,6 +453,14 @@ public class CreateAccountFrame extends JFrame {
     }
     
     private void createAccount() {
+        // Validate Stage 1: Aadhaar verification against Master Database
+        if (!aadhaarVerified) {
+            JOptionPane.showMessageDialog(this,
+                "Aadhaar verification against Master Database is required before creating an account.",
+                "Aadhaar Verification Required", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
         // Validate that a document was uploaded
         if (selectedDocument == null) {
             JOptionPane.showMessageDialog(this, "Please upload an Aadhaar document first!");
@@ -344,7 +473,7 @@ public class CreateAccountFrame extends JFrame {
             return;
         }
         
-        // Validate user-entered fields
+        // Validate Stage 2: Face verification
         if (!faceVerified || faceMatchScore < FACE_MATCH_THRESHOLD) {
             JOptionPane.showMessageDialog(this,
                 String.format("Face verification is required (minimum %.0f%% match) before creating an account.", FACE_MATCH_THRESHOLD * 100));

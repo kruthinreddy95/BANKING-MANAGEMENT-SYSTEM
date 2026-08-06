@@ -37,10 +37,12 @@ import static org.bytedeco.opencv.global.opencv_imgproc.equalizeHist;
 public class FaceVerificationService {
 
     public static final double AADHAAR_APPROVAL_THRESHOLD = 0.62;
+    public static final double MASTER_DB_FACE_THRESHOLD = 0.90;
 
     private static final int DEFAULT_CAM_WIDTH = 640;
     private static final int DEFAULT_CAM_HEIGHT = 480;
     private static final int MODEL_SIZE = 192;
+    private static final int EMBEDDING_SIZE = 128;
 
     private static volatile String cascadeFilePath;
 
@@ -404,24 +406,6 @@ public class FaceVerificationService {
             if (faces != null) {
                 faces.close();
             }
-        }
-    }
-
-    private static BufferedImage readDocumentImage(File documentFile) throws IOException {
-        String lower = documentFile.getName().toLowerCase(Locale.ROOT);
-        if (lower.endsWith(".pdf")) {
-            return renderPdfFirstPage(documentFile);
-        }
-        return ImageIO.read(documentFile);
-    }
-
-    private static BufferedImage renderPdfFirstPage(File pdfFile) throws IOException {
-        try (PDDocument document = PDDocument.load(pdfFile)) {
-            if (document.getNumberOfPages() == 0) {
-                throw new IOException("PDF has no pages.");
-            }
-            PDFRenderer renderer = new PDFRenderer(document);
-            return renderer.renderImageWithDPI(0, 220);
         }
     }
 
@@ -816,6 +800,205 @@ public class FaceVerificationService {
             }
         }
         return best;
+    }
+
+    // ───────────────────────── Face Embedding API ─────────────────────────
+
+    /**
+     * Generates a face embedding (feature vector) from a face image.
+     * The embedding captures structural, edge, and histogram features
+     * suitable for cosine-similarity comparison.
+     *
+     * @param faceImage the cropped face image
+     * @return a double array representing the face embedding, or null if face not found
+     */
+    public static double[] generateFaceEmbedding(BufferedImage faceImage) {
+        if (faceImage == null) {
+            return null;
+        }
+
+        BufferedImage face = zoomDocumentFace(faceImage);
+        if (face == null) {
+            face = faceImage;
+        }
+
+        BufferedImage gray = preprocess(face, MODEL_SIZE, MODEL_SIZE);
+
+        double[] embedding = new double[EMBEDDING_SIZE];
+        int width = gray.getWidth();
+        int height = gray.getHeight();
+
+        // Region 1: Pixel intensity features (first 64 values)
+        // Sample a grid of intensity values across the face
+        int gridSize = 8; // 8x8 grid = 64 features
+        int cellW = width / gridSize;
+        int cellH = height / gridSize;
+        int idx = 0;
+        for (int row = 0; row < gridSize && idx < 64; row++) {
+            for (int col = 0; col < gridSize && idx < 64; col++) {
+                int cx = col * cellW + cellW / 2;
+                int cy = row * cellH + cellH / 2;
+                cx = Math.min(cx, width - 1);
+                cy = Math.min(cy, height - 1);
+                embedding[idx++] = gray.getRaster().getSample(cx, cy, 0) / 255.0;
+            }
+        }
+
+        // Region 2: Edge gradient features (next 32 values)
+        int edgeCellW = width / 8;
+        int edgeCellH = height / 4;
+        for (int row = 0; row < 4 && idx < 96; row++) {
+            for (int col = 0; col < 8 && idx < 96; col++) {
+                int cx = Math.min(col * edgeCellW + edgeCellW / 2, width - 2);
+                int cy = Math.min(row * edgeCellH + edgeCellH / 2, height - 2);
+                cx = Math.max(1, cx);
+                cy = Math.max(1, cy);
+                embedding[idx++] = gradientMag(gray, cx, cy) / 255.0;
+            }
+        }
+
+        // Region 3: Local histogram features (last 32 values)
+        // 4x4 grid, each cell gets a histogram summary (mean + std)
+        int histGridSize = 4;
+        int histCellW = width / histGridSize;
+        int histCellH = height / histGridSize;
+        for (int row = 0; row < histGridSize && idx < EMBEDDING_SIZE; row++) {
+            for (int col = 0; col < histGridSize && idx < EMBEDDING_SIZE; col++) {
+                int startX = col * histCellW;
+                int startY = row * histCellH;
+                int endX = Math.min(startX + histCellW, width);
+                int endY = Math.min(startY + histCellH, height);
+
+                double sum = 0;
+                int count = 0;
+                for (int y = startY; y < endY; y++) {
+                    for (int x = startX; x < endX; x++) {
+                        sum += gray.getRaster().getSample(x, y, 0);
+                        count++;
+                    }
+                }
+                double mean = count > 0 ? sum / count : 0;
+                embedding[idx++] = mean / 255.0;
+
+                if (idx < EMBEDDING_SIZE) {
+                    double variance = 0;
+                    for (int y = startY; y < endY; y++) {
+                        for (int x = startX; x < endX; x++) {
+                            double diff = gray.getRaster().getSample(x, y, 0) - mean;
+                            variance += diff * diff;
+                        }
+                    }
+                    variance = count > 0 ? variance / count : 0;
+                    embedding[idx++] = Math.sqrt(variance) / 128.0;
+                }
+            }
+        }
+
+        // Normalize the embedding to unit length
+        double norm = 0;
+        for (double v : embedding) {
+            norm += v * v;
+        }
+        norm = Math.sqrt(norm);
+        if (norm > 1e-9) {
+            for (int i = 0; i < embedding.length; i++) {
+                embedding[i] /= norm;
+            }
+        }
+
+        return embedding;
+    }
+
+    /**
+     * Compares two face embeddings using cosine similarity.
+     *
+     * @param embedding1 first face embedding vector
+     * @param embedding2 second face embedding vector
+     * @return similarity score between 0.0 and 1.0
+     */
+    public static double compareEmbeddings(double[] embedding1, double[] embedding2) {
+        if (embedding1 == null || embedding2 == null) {
+            return 0.0;
+        }
+
+        int len = Math.min(embedding1.length, embedding2.length);
+        if (len == 0) {
+            return 0.0;
+        }
+
+        double dot = 0, normA = 0, normB = 0;
+        for (int i = 0; i < len; i++) {
+            dot += embedding1[i] * embedding2[i];
+            normA += embedding1[i] * embedding1[i];
+            normB += embedding2[i] * embedding2[i];
+        }
+
+        if (normA <= 1e-9 || normB <= 1e-9) {
+            return 0.0;
+        }
+
+        double cosine = dot / (Math.sqrt(normA) * Math.sqrt(normB));
+        return clamp01((cosine + 1.0) / 2.0); // map [-1, 1] → [0, 1]
+    }
+
+    /**
+     * Converts raw photo bytes (JPEG/PNG) to a BufferedImage.
+     * Useful for converting stored master DB photos.
+     */
+    public static BufferedImage bytesToImage(byte[] photoBytes) {
+        if (photoBytes == null || photoBytes.length == 0) {
+            return null;
+        }
+        try {
+            return ImageIO.read(new java.io.ByteArrayInputStream(photoBytes));
+        } catch (IOException e) {
+            System.out.println("WARNING: Failed to decode photo bytes: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Parses a JSON string array of doubles into a double array.
+     * Used to deserialize face embeddings from the database.
+     */
+    public static double[] parseEmbeddingJson(String json) {
+        if (json == null || json.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            String cleaned = json.trim();
+            if (cleaned.startsWith("[")) {
+                cleaned = cleaned.substring(1);
+            }
+            if (cleaned.endsWith("]")) {
+                cleaned = cleaned.substring(0, cleaned.length() - 1);
+            }
+            String[] parts = cleaned.split(",");
+            double[] result = new double[parts.length];
+            for (int i = 0; i < parts.length; i++) {
+                result[i] = Double.parseDouble(parts[i].trim());
+            }
+            return result;
+        } catch (Exception e) {
+            System.out.println("WARNING: Failed to parse face embedding JSON: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Converts a face embedding to a JSON string for database storage.
+     */
+    public static String embeddingToJson(double[] embedding) {
+        if (embedding == null) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < embedding.length; i++) {
+            if (i > 0) sb.append(",");
+            sb.append(String.format("%.8f", embedding[i]));
+        }
+        sb.append("]");
+        return sb.toString();
     }
 
     public static final class WebcamSession implements AutoCloseable {

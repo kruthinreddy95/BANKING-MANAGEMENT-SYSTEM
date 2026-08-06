@@ -337,8 +337,88 @@ public class DatabaseConnection {
             stmt.execute("ALTER TABLE customer_queries ADD COLUMN IF NOT EXISTS requested_at TIMESTAMP");
             stmt.execute("ALTER TABLE customer_queries ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMP");
             stmt.execute("ALTER TABLE customer_queries ADD COLUMN IF NOT EXISTS resolved_by VARCHAR(50)");
+
+            // Aadhaar Master Database (simulated government database for academic project)
+            stmt.execute("CREATE TABLE IF NOT EXISTS aadhaar_master (" +
+                "aadhaar_number VARCHAR(12) PRIMARY KEY," +
+                "full_name VARCHAR(255) NOT NULL," +
+                "dob VARCHAR(20) NOT NULL," +
+                "gender VARCHAR(10) NOT NULL," +
+                "address VARCHAR(500) NOT NULL," +
+                "mobile VARCHAR(15)," +
+                "email VARCHAR(150)," +
+                "photo BLOB," +
+                "face_embedding CLOB," +
+                "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP" +
+                ")");
+
+            // Seed the aadhaar_master table with sample records for testing
+            seedAadhaarMaster(conn);
         }
 
         schemaInitialized = true;
         }
+
+    /**
+     * Seeds the aadhaar_master table with sample records for testing.
+     * Uses MERGE to avoid duplicate inserts on application restart.
+     */
+    private static void seedAadhaarMaster(Connection conn) throws SQLException {
+        String mergeSql = "MERGE INTO aadhaar_master (aadhaar_number, full_name, dob, gender, address, mobile, email) " +
+            "KEY (aadhaar_number) VALUES (?, ?, ?, ?, ?, ?, ?)";
+
+        try (PreparedStatement ps = conn.prepareStatement(mergeSql)) {
+            // Record 1
+            ps.setString(1, "234567890123");
+            ps.setString(2, "Rahul Kumar Sharma");
+            ps.setString(3, "15/06/1995");
+            ps.setString(4, "Male");
+            ps.setString(5, "42 MG Road, Koramangala, Bangalore, Karnataka 560034");
+            ps.setString(6, "9876543210");
+            ps.setString(7, "rahul.sharma@email.com");
+            ps.addBatch();
+
+            // Record 2
+            ps.setString(1, "345678901234");
+            ps.setString(2, "Priya Anand Reddy");
+            ps.setString(3, "22/03/1998");
+            ps.setString(4, "Female");
+            ps.setString(5, "15 Jubilee Hills, Road No 10, Hyderabad, Telangana 500033");
+            ps.setString(6, "9123456789");
+            ps.setString(7, "priya.reddy@email.com");
+            ps.addBatch();
+
+            // Record 3
+            ps.setString(1, "456789012345");
+            ps.setString(2, "Arun Venkatesh Iyer");
+            ps.setString(3, "08/11/1992");
+            ps.setString(4, "Male");
+            ps.setString(5, "28 Anna Nagar, 3rd Street, Chennai, Tamil Nadu 600040");
+            ps.setString(6, "9988776655");
+            ps.setString(7, "arun.iyer@email.com");
+            ps.addBatch();
+
+            // Record 4
+            ps.setString(1, "567890123456");
+            ps.setString(2, "Sneha Mohan Pillai");
+            ps.setString(3, "30/01/2000");
+            ps.setString(4, "Female");
+            ps.setString(5, "7 Marine Drive, Ernakulam, Kochi, Kerala 682011");
+            ps.setString(6, "9001122334");
+            ps.setString(7, "sneha.pillai@email.com");
+            ps.addBatch();
+
+            // Record 5
+            ps.setString(1, "678901234567");
+            ps.setString(2, "Vikram Singh Rathore");
+            ps.setString(3, "14/09/1990");
+            ps.setString(4, "Male");
+            ps.setString(5, "53 Civil Lines, Sector 15, Jaipur, Rajasthan 302001");
+            ps.setString(6, "9556677889");
+            ps.setString(7, "vikram.rathore@email.com");
+            ps.addBatch();
+
+            ps.executeBatch();
+        }
+    }
 }

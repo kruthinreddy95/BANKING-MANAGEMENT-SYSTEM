@@ -376,9 +376,10 @@ public class DatabaseConnection {
             ps.setString(2, "Rahul Kumar Sharma");
             ps.setString(3, "15/06/1995");
             ps.setString(4, "Male");
-            ps.setString(5, "42 MG Road, Koramangala, Bangalore, Karnataka 560034");
-            ps.setString(6, "9876543210");
-            ps.setString(7, "rahul.sharma@email.com");
+            ps.setString(5, "42 MG Road, Koramangala, Bangalore, Karnataka");
+            ps.setString(6, "560034");
+            ps.setString(7, "9876543210");
+            ps.setString(8, "rahul.sharma@email.com");
             ps.addBatch();
 
             // Record 2
@@ -386,9 +387,10 @@ public class DatabaseConnection {
             ps.setString(2, "Priya Anand Reddy");
             ps.setString(3, "22/03/1998");
             ps.setString(4, "Female");
-            ps.setString(5, "15 Jubilee Hills, Road No 10, Hyderabad, Telangana 500033");
-            ps.setString(6, "9123456789");
-            ps.setString(7, "priya.reddy@email.com");
+            ps.setString(5, "15 Jubilee Hills, Road No 10, Hyderabad, Telangana");
+            ps.setString(6, "500033");
+            ps.setString(7, "9123456789");
+            ps.setString(8, "priya.reddy@email.com");
             ps.addBatch();
 
             // Record 3
@@ -396,9 +398,10 @@ public class DatabaseConnection {
             ps.setString(2, "Arun Venkatesh Iyer");
             ps.setString(3, "08/11/1992");
             ps.setString(4, "Male");
-            ps.setString(5, "28 Anna Nagar, 3rd Street, Chennai, Tamil Nadu 600040");
-            ps.setString(6, "9988776655");
-            ps.setString(7, "arun.iyer@email.com");
+            ps.setString(5, "28 Anna Nagar, 3rd Street, Chennai, Tamil Nadu");
+            ps.setString(6, "600040");
+            ps.setString(7, "9988776655");
+            ps.setString(8, "arun.iyer@email.com");
             ps.addBatch();
 
             // Record 4
@@ -406,9 +409,10 @@ public class DatabaseConnection {
             ps.setString(2, "Sneha Mohan Pillai");
             ps.setString(3, "30/01/2000");
             ps.setString(4, "Female");
-            ps.setString(5, "7 Marine Drive, Ernakulam, Kochi, Kerala 682011");
-            ps.setString(6, "9001122334");
-            ps.setString(7, "sneha.pillai@email.com");
+            ps.setString(5, "7 Marine Drive, Ernakulam, Kochi, Kerala");
+            ps.setString(6, "682011");
+            ps.setString(7, "9001122334");
+            ps.setString(8, "sneha.pillai@email.com");
             ps.addBatch();
 
             // Record 5
@@ -416,9 +420,10 @@ public class DatabaseConnection {
             ps.setString(2, "Vikram Singh Rathore");
             ps.setString(3, "14/09/1990");
             ps.setString(4, "Male");
-            ps.setString(5, "53 Civil Lines, Sector 15, Jaipur, Rajasthan 302001");
-            ps.setString(6, "9556677889");
-            ps.setString(7, "vikram.rathore@email.com");
+            ps.setString(5, "53 Civil Lines, Sector 15, Jaipur, Rajasthan");
+            ps.setString(6, "302001");
+            ps.setString(7, "9556677889");
+            ps.setString(8, "vikram.rathore@email.com");
             ps.addBatch();
 
             // Record 6 (Sanjay B A - User's test document)
@@ -427,8 +432,9 @@ public class DatabaseConnection {
             ps.setString(3, "01/05/2008");
             ps.setString(4, "Male");
             ps.setString(5, "S/O Akkalappa, Budibetta Post,Pavagada Talluku, budibetta, DIST: Tumkur, Karnataka - 572141");
-            ps.setString(6, "9900413856");
-            ps.setString(7, "sanjay.ba@gmail.com");
+            ps.setString(6, "572141");
+            ps.setString(7, "9900413856");
+            ps.setString(8, "sanjay.ba@gmail.com");
             ps.addBatch();
 
             ps.executeBatch();

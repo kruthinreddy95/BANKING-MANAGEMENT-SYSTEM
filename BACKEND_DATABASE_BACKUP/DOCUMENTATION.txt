@@ -1,0 +1,8 @@
+See the main project root for these documentation files:
+- DATABASE_CONNECTION_GUIDE.md
+- DATABASE_SETUP_SUMMARY.md
+- H2_DATABASE_SETUP.md
+- MYSQL_INSTALLATION_ALTERNATIVES.md
+- VSCODE_MYSQL_SETUP.md
+
+Copy these files into this folder for a complete backup if needed.

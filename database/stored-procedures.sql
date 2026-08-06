@@ -1,4 +1,5 @@
 -- Stored Procedures for Document Management
+USE bank_management;
 
 -- 1. Insert a new document
 DELIMITER $$

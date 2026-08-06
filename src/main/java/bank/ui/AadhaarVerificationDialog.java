@@ -186,6 +186,12 @@ public class AadhaarVerificationDialog extends JDialog {
             safe(extractedData.address), safe(master.address),
             !mismatches.contains("Address Mismatch"));
 
+        if (extractedData.pincode != null && !extractedData.pincode.isEmpty()) {
+            addComparisonRow(panel, gbc, 6, "Pincode",
+                safe(extractedData.pincode), safe(master.pincode),
+                true);
+        }
+
         return panel;
     }
 

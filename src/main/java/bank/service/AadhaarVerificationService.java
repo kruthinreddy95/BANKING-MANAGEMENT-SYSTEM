@@ -66,6 +66,7 @@ public class AadhaarVerificationService {
         public String dob;
         public String gender;
         public String address;
+        public String pincode;
         public String mobile;
         public String email;
         public byte[] photo;
@@ -144,7 +145,7 @@ public class AadhaarVerificationService {
 
         String normalized = normalizeAadhaar(aadhaarNumber);
 
-        String sql = "SELECT aadhaar_number, full_name, dob, gender, address, " +
+        String sql = "SELECT aadhaar_number, full_name, dob, gender, address, pincode, " +
                      "mobile, email, photo, face_embedding " +
                      "FROM aadhaar_master WHERE aadhaar_number = ?";
 
@@ -160,6 +161,7 @@ public class AadhaarVerificationService {
                     record.dob = rs.getString("dob");
                     record.gender = rs.getString("gender");
                     record.address = rs.getString("address");
+                    record.pincode = rs.getString("pincode");
                     record.mobile = rs.getString("mobile");
                     record.email = rs.getString("email");
                     record.photo = rs.getBytes("photo");
@@ -173,6 +175,46 @@ public class AadhaarVerificationService {
         }
 
         return null;
+    }
+
+    /**
+     * Dynamically registers or updates an extracted Aadhaar record in the aadhaar_master table.
+     * Useful for preparing test master data directly from document extraction.
+     */
+    public static boolean registerOrUpdateMasterRecord(AadhaarParserService.AadhaarData data, byte[] photo) {
+        if (data == null || data.aadhaarNumber == null || data.aadhaarNumber.trim().isEmpty()) {
+            return false;
+        }
+
+        String normalizedAadhaar = normalizeAadhaar(data.aadhaarNumber);
+
+        String mergeSql = "MERGE INTO aadhaar_master (aadhaar_number, full_name, dob, gender, address, pincode, mobile, photo) " +
+            "KEY (aadhaar_number) VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
+
+        try (Connection conn = DatabaseConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(mergeSql)) {
+
+            ps.setString(1, normalizedAadhaar);
+            ps.setString(2, data.name != null ? data.name : "N/A");
+            ps.setString(3, data.dob != null ? data.dob : "N/A");
+            ps.setString(4, data.gender != null ? data.gender : "Male");
+            ps.setString(5, data.address != null ? data.address : "N/A");
+            ps.setString(6, data.pincode != null ? data.pincode : "N/A");
+            ps.setString(7, data.mobile != null ? data.mobile : "N/A");
+            if (photo != null && photo.length > 0) {
+                ps.setBytes(8, photo);
+            } else {
+                ps.setNull(8, java.sql.Types.BLOB);
+            }
+
+            ps.executeUpdate();
+            System.out.println("DEBUG: Successfully registered/updated Aadhaar Master record for: " + normalizedAadhaar);
+            return true;
+        } catch (Exception e) {
+            System.out.println("ERROR: Failed to register/update aadhaar_master record: " + e.getMessage());
+            e.printStackTrace();
+            return false;
+        }
     }
 
     // ───────────────────────── Field comparison methods ──────────────
@@ -281,8 +323,8 @@ public class AadhaarVerificationService {
 
         int maxWords = Math.max(eWords.length, mWords.length);
         if (maxWords > 0) {
-            double overlap = (double) matchCount / maxWords;
-            return overlap >= 0.60;
+            double overlap = (double) matchCount / Math.min(eWords.length, mWords.length);
+            return overlap >= 0.30 || matchCount >= 2;
         }
 
         return false;

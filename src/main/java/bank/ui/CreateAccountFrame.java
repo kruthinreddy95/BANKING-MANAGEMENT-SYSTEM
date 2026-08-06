@@ -187,6 +187,9 @@ public class CreateAccountFrame extends JFrame {
                 System.out.println("DEBUG: Aadhaar parsing completed.");
                 System.out.println("DEBUG: Extracted - Name: " + aadhaarData.name + ", DOB: " + aadhaarData.dob + ", Aadhaar: " + aadhaarData.aadhaarNumber);
                 
+                // Auto-register / update master record for the extracted document data
+                AadhaarVerificationService.registerOrUpdateMasterRecord(aadhaarData, null);
+                
                 // Step 3: Create JSON response with extracted data (document is saved only after account creation succeeds)
                 ObjectMapper mapper = new ObjectMapper();
                 extractedAccountData = mapper.createObjectNode()

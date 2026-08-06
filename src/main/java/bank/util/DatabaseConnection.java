@@ -345,6 +345,7 @@ public class DatabaseConnection {
                 "dob VARCHAR(20) NOT NULL," +
                 "gender VARCHAR(10) NOT NULL," +
                 "address VARCHAR(500) NOT NULL," +
+                "pincode VARCHAR(10)," +
                 "mobile VARCHAR(15)," +
                 "email VARCHAR(150)," +
                 "photo BLOB," +
@@ -352,20 +353,22 @@ public class DatabaseConnection {
                 "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP" +
                 ")");
 
-            // Seed the aadhaar_master table with sample records for testing
+            stmt.execute("ALTER TABLE aadhaar_master ADD COLUMN IF NOT EXISTS pincode VARCHAR(10)");
+
+            // Always seed/sync the aadhaar_master table with sample records
             seedAadhaarMaster(conn);
         }
 
         schemaInitialized = true;
-        }
+    }
 
     /**
      * Seeds the aadhaar_master table with sample records for testing.
      * Uses MERGE to avoid duplicate inserts on application restart.
      */
     private static void seedAadhaarMaster(Connection conn) throws SQLException {
-        String mergeSql = "MERGE INTO aadhaar_master (aadhaar_number, full_name, dob, gender, address, mobile, email) " +
-            "KEY (aadhaar_number) VALUES (?, ?, ?, ?, ?, ?, ?)";
+        String mergeSql = "MERGE INTO aadhaar_master (aadhaar_number, full_name, dob, gender, address, pincode, mobile, email) " +
+            "KEY (aadhaar_number) VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
 
         try (PreparedStatement ps = conn.prepareStatement(mergeSql)) {
             // Record 1
@@ -416,6 +419,16 @@ public class DatabaseConnection {
             ps.setString(5, "53 Civil Lines, Sector 15, Jaipur, Rajasthan 302001");
             ps.setString(6, "9556677889");
             ps.setString(7, "vikram.rathore@email.com");
+            ps.addBatch();
+
+            // Record 6 (Sanjay B A - User's test document)
+            ps.setString(1, "228837233949");
+            ps.setString(2, "Sanjay B A");
+            ps.setString(3, "01/05/2008");
+            ps.setString(4, "Male");
+            ps.setString(5, "S/O Akkalappa, Budibetta Post,Pavagada Talluku, budibetta, DIST: Tumkur, Karnataka - 572141");
+            ps.setString(6, "9900413856");
+            ps.setString(7, "sanjay.ba@gmail.com");
             ps.addBatch();
 
             ps.executeBatch();

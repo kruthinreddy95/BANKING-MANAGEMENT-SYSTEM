@@ -1,3 +1,7 @@
+-- Create and Select Database
+CREATE DATABASE IF NOT EXISTS bank_management;
+USE bank_management;
+
 -- Documents Table for storing uploaded Aadhaar documents
 CREATE TABLE IF NOT EXISTS documents (
     document_id INT AUTO_INCREMENT PRIMARY KEY,

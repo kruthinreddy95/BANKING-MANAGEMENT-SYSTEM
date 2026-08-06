@@ -36,7 +36,21 @@ public class EmailService {
         return String.valueOf(otp);
     }
 
-    public static void sendLoginOtpEmail(String toEmail, String userId, String otp) throws MessagingException {
+    public static boolean isSmtpConfigured() {
+        String smtpUser = getConfig("BANK_SMTP_USER", "");
+        String smtpPassword = getConfig("BANK_SMTP_PASSWORD", "");
+        return !smtpUser.isEmpty() && !smtpPassword.isEmpty();
+    }
+
+    public static void setSmtpCredentials(String host, String port, String user, String password, String fromEmail) {
+        if (host != null) System.setProperty("BANK_SMTP_HOST", host);
+        if (port != null) System.setProperty("BANK_SMTP_PORT", port);
+        if (user != null) System.setProperty("BANK_SMTP_USER", user);
+        if (password != null) System.setProperty("BANK_SMTP_PASSWORD", password);
+        if (fromEmail != null) System.setProperty("BANK_FROM_EMAIL", fromEmail);
+    }
+
+    public static boolean sendLoginOtpEmail(String toEmail, String userId, String otp) {
         String subject = "Your Bank Login OTP";
         String body = "Dear Customer,\n\n"
             + "Your one-time password (OTP) for login is: " + otp + "\n"
@@ -45,7 +59,18 @@ public class EmailService {
             + "If this was not requested by you, please ignore this email.\n\n"
             + "Regards,\n"
             + "Bank Support";
-        sendEmail(toEmail, subject, body);
+
+        try {
+            sendEmail(toEmail, subject, body);
+            System.out.println("DEBUG: OTP Email successfully sent via SMTP to: " + toEmail);
+            return true; // Sent via real SMTP
+        } catch (MessagingException e) {
+            System.out.println("NOTICE: SMTP Email send failed or not configured (" + e.getMessage() + ").");
+            System.out.println("==========================================");
+            System.out.println("  GENERATED LOGIN OTP FOR " + userId + ": " + otp);
+            System.out.println("==========================================");
+            return false; // Real SMTP failed, logged to console
+        }
     }
 
     public static void sendTransactionEmail(String toEmail, String subject, String body) throws MessagingException {

@@ -114,8 +114,8 @@ public class LoginFrame extends JFrame {
                         }
 
                         String otp = EmailService.generateOtp();
-                        EmailService.sendLoginOtpEmail(email, userId, otp);
-                        return LoginOutcome.userOtpReady(userId, otp);
+                        boolean sentViaSmtp = EmailService.sendLoginOtpEmail(email, userId, otp);
+                        return LoginOutcome.userOtpReady(userId, otp, email, sentViaSmtp);
                     }
                 } catch (Exception ex) {
                     return LoginOutcome.failure("Login failed: " + ex.getMessage());
@@ -140,9 +140,19 @@ public class LoginFrame extends JFrame {
                         return;
                     }
 
+                    String promptMessage;
+                    if (outcome.sentViaSmtp) {
+                        promptMessage = "OTP sent via SMTP to your email (" + outcome.email + ").\n"
+                            + "Please check your inbox and enter the 6-digit OTP:";
+                    } else {
+                        promptMessage = "OTP generated for " + outcome.email + "!\n\n"
+                            + "(Note: SMTP is not configured. For testing, your OTP is: " + outcome.otp + ")\n"
+                            + "Enter OTP to complete login:";
+                    }
+
                     String enteredOtp = JOptionPane.showInputDialog(
                         LoginFrame.this,
-                        "OTP sent to your registered email. Enter OTP to continue:",
+                        promptMessage,
                         "Email OTP Verification",
                         JOptionPane.QUESTION_MESSAGE
                     );
@@ -243,6 +253,8 @@ public class LoginFrame extends JFrame {
         private boolean adminSuccess;
         private String userId;
         private String otp;
+        private String email;
+        private boolean sentViaSmtp;
         private String message;
 
         static LoginOutcome adminSuccess() {
@@ -252,11 +264,13 @@ public class LoginFrame extends JFrame {
             return outcome;
         }
 
-        static LoginOutcome userOtpReady(String userId, String otp) {
+        static LoginOutcome userOtpReady(String userId, String otp, String email, boolean sentViaSmtp) {
             LoginOutcome outcome = new LoginOutcome();
             outcome.success = true;
             outcome.userId = userId;
             outcome.otp = otp;
+            outcome.email = email;
+            outcome.sentViaSmtp = sentViaSmtp;
             return outcome;
         }
 

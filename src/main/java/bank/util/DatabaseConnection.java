@@ -357,9 +357,36 @@ public class DatabaseConnection {
 
             // Always seed/sync the aadhaar_master table with sample records
             seedAadhaarMaster(conn);
+            seedDefaultUsers(conn);
         }
 
         schemaInitialized = true;
+    }
+
+    /**
+     * Seeds default test customer user (User ID: 1, Password: 1).
+     */
+    private static void seedDefaultUsers(Connection conn) throws SQLException {
+        String mergeSql = "MERGE INTO users (user_id, password, first_name, last_name, aadhaar_number, email, phone, date_of_birth, gender, address, pincode, account_number, balance, upi_id) " +
+            "KEY (user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+
+        try (PreparedStatement ps = conn.prepareStatement(mergeSql)) {
+            ps.setString(1, "1");
+            ps.setString(2, "1");
+            ps.setString(3, "Sanjay");
+            ps.setString(4, "B A");
+            ps.setString(5, "228837233949");
+            ps.setString(6, "sanjay.ba@gmail.com");
+            ps.setString(7, "9900413856");
+            ps.setString(8, "01/05/2008");
+            ps.setString(9, "Male");
+            ps.setString(10, "S/O Akkalappa, Budibetta Post, Tumkur, Karnataka");
+            ps.setString(11, "572141");
+            ps.setString(12, "ACC10001");
+            ps.setBigDecimal(13, new java.math.BigDecimal("25000.00"));
+            ps.setString(14, "1@bank");
+            ps.executeUpdate();
+        }
     }
 
     /**

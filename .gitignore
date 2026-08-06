@@ -16,13 +16,18 @@ buildNumber.properties
 *.swp
 *.swo
 *~
-.DS_Store
 *.iml
 *.ipr
 *.iws
 
+# Eclipse
+.classpath
+.project
+.settings/
+
 # Compiled class files
 *.class
+bin/
 
 # Log files
 *.log
@@ -33,8 +38,9 @@ logs/
 *.h2.db
 mysql.dmg
 
-# Java
-.classpath
-.project
-.settings/
-bin/
+# OS
+.DS_Store
+Thumbs.db
+
+# Misc
+.cp.txt

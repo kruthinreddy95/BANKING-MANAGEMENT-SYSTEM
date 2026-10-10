@@ -1,0 +1,19 @@
+# SOUND Banking System — OCR Microservice Dependencies
+# Port: 5002
+
+# Web framework
+fastapi>=0.100.0
+uvicorn[standard]>=0.22.0
+python-multipart>=0.0.6
+pydantic>=2.0.0
+
+# Image processing
+pillow>=10.0.0
+numpy>=1.24.0
+opencv-python-headless>=4.8.0.74
+
+# OCR engine
+easyocr>=1.7.0
+
+# PDF text extraction (no GPU needed, pure Python)
+PyMuPDF>=1.23.0

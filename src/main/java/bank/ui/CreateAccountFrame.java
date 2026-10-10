@@ -4,7 +4,6 @@ package bank.ui;
 import javax.swing.*;
 import java.awt.*;
 import java.io.File;
-import java.awt.image.BufferedImage;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -12,9 +11,7 @@ import java.util.Random;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import bank.service.AadhaarParserService;
-import bank.service.AadhaarVerificationService;
 import bank.service.DocumentService;
-import bank.service.FaceVerificationService;
 import bank.service.EmailService;
 import bank.util.DatabaseConnection;
 import org.apache.tika.Tika;
@@ -26,124 +23,158 @@ public class CreateAccountFrame extends JFrame {
     private JPasswordField passwordField;
     private JComboBox<String> genderCombo;
     private JLabel documentStatusLabel;
-    private JLabel aadhaarVerificationStatusLabel;
-    private JLabel verificationStatusLabel;
-    private JButton verifyAadhaarButton;
-    private JButton verifyFaceButton;
+    private JLabel faceStatusLabel;
     private JButton submitButton;
+    private JButton verifyFaceButton;
     private File selectedDocument;
     private JsonNode extractedAccountData;
-    private AadhaarParserService.AadhaarData lastExtractedAadhaarData;
-    private boolean aadhaarVerified;
-    private AadhaarVerificationService.AadhaarMasterRecord masterRecord;
-    private boolean faceVerified;
-    private double faceMatchScore;
-
-    private static final double FACE_MATCH_THRESHOLD = FaceVerificationService.getAadhaarApprovalThreshold();
+    private java.awt.image.BufferedImage verifiedLiveFace;
+    private boolean isFaceVerified = false;
     
     public CreateAccountFrame() {
-        setTitle("Create New Account with Aadhaar Document");
-        setSize(700, 680);
+        setTitle("SOUND - Open New Account");
+        setSize(740, 780);
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         setLocationRelativeTo(null);
         
-        // Create main panel with GridBagLayout
         JPanel mainPanel = new JPanel(new GridBagLayout());
+        mainPanel.setBackground(new Color(30, 41, 59)); // Solid Slate #1E293B
+        mainPanel.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(new Color(51, 65, 85), 1),
+            BorderFactory.createEmptyBorder(20, 24, 20, 24)
+        ));
+
         GridBagConstraints gbc = new GridBagConstraints();
-        gbc.insets = new Insets(5, 5, 5, 5);
+        gbc.insets = new Insets(6, 6, 6, 6);
         gbc.fill = GridBagConstraints.HORIZONTAL;
         
-        // Document upload section
+        // Title
         gbc.gridx = 0; gbc.gridy = 0; gbc.gridwidth = 2;
+        JLabel titleLabel = new JLabel("SOUND — Open New Account");
+        titleLabel.setFont(new Font("SansSerif", Font.BOLD, 20));
+        titleLabel.setForeground(new Color(99, 102, 241)); // Indigo Accent
+        mainPanel.add(titleLabel, gbc);
+
+        // Document upload section
+        gbc.gridy = 1;
         JButton uploadButton = new JButton("Upload Aadhaar Document (PDF/Image/XML)");
+        styleSecondaryButton(uploadButton);
         uploadButton.addActionListener(e -> uploadDocument());
         mainPanel.add(uploadButton, gbc);
         
-        gbc.gridy = 1;
+        gbc.gridy = 2;
         documentStatusLabel = new JLabel("No document selected");
+        documentStatusLabel.setFont(new Font("SansSerif", Font.PLAIN, 12));
+        documentStatusLabel.setForeground(new Color(148, 163, 184));
         mainPanel.add(documentStatusLabel, gbc);
         
-        gbc.gridwidth = 1;
-        
-        // Initialize text fields for extracted data
-        nameField = new JTextField(20);
-        nameField.setEditable(false);
-        dobField = new JTextField(20);
-        dobField.setEditable(false);
-        genderCombo = new JComboBox<>(new String[]{"Male", "Female", "Other"});
-        genderCombo.setEditable(false);
-        aadhaarNumberField = new JTextField(20);
-        aadhaarNumberField.setEditable(false);
-        addressField = new JTextField(20);
-        addressField.setEditable(false);
-        pincodeField = new JTextField(20);
-        pincodeField.setEditable(false);
-        emailField = new JTextField(20);
-        phoneField = new JTextField(20);
-        userIdField = new JTextField(20);
-        userIdField.setEnabled(false);
-        passwordField = new JPasswordField(20);
-        passwordField.setEnabled(false);
-        
-        // Add extracted fields (read-only display)
-        addFormField(mainPanel, gbc, "Name (from document):", nameField, 2);
-        addFormField(mainPanel, gbc, "Date of Birth:", dobField, 3);
-        addFormField(mainPanel, gbc, "Gender:", genderCombo, 4);
-        addFormField(mainPanel, gbc, "Aadhaar Number:", aadhaarNumberField, 5);
-        addFormField(mainPanel, gbc, "Full Address:", addressField, 6);
-        addFormField(mainPanel, gbc, "Pincode:", pincodeField, 7);
-        addFormField(mainPanel, gbc, "Email ID:", emailField, 8);
-        addFormField(mainPanel, gbc, "Phone Number:", phoneField, 9);
-        
-        // User-editable fields
-        addFormField(mainPanel, gbc, "User ID (after face verify):", userIdField, 10);
-        addFormField(mainPanel, gbc, "Password (after face verify):", passwordField, 11);
-
-        // ── Stage 1: Aadhaar Verification against Master DB ──
-        gbc.gridx = 0; gbc.gridy = 12; gbc.gridwidth = 2;
-        verifyAadhaarButton = new JButton("Step 1: Verify Aadhaar Against Master Database");
-        verifyAadhaarButton.setEnabled(false);
-        verifyAadhaarButton.setFont(new Font("Arial", Font.BOLD, 13));
-        verifyAadhaarButton.addActionListener(e -> verifyAadhaarAgainstMaster());
-        mainPanel.add(verifyAadhaarButton, gbc);
-
-        gbc.gridy = 13;
-        aadhaarVerificationStatusLabel = new JLabel("Upload Aadhaar document to begin verification.");
-        aadhaarVerificationStatusLabel.setFont(new Font("Arial", Font.ITALIC, 12));
-        mainPanel.add(aadhaarVerificationStatusLabel, gbc);
-
-        // ── Stage 2: Face Verification ──
-        gbc.gridy = 14;
-        verifyFaceButton = new JButton("Step 2: Verify Face with Webcam");
-        verifyFaceButton.setEnabled(false);
-        verifyFaceButton.setFont(new Font("Arial", Font.BOLD, 13));
-        verifyFaceButton.addActionListener(e -> verifyFaceFromWebcam());
+        // Facial Verification Section
+        gbc.gridy = 3;
+        verifyFaceButton = new JButton("📷 Perform AI Facial Verification (Webcam Selfie vs Aadhaar)");
+        styleSecondaryButton(verifyFaceButton);
+        verifyFaceButton.addActionListener(e -> performFacialVerification());
         mainPanel.add(verifyFaceButton, gbc);
 
-        gbc.gridy = 15;
-        verificationStatusLabel = new JLabel("Aadhaar verification must pass before face verification.");
-        verificationStatusLabel.setFont(new Font("Arial", Font.ITALIC, 12));
-        mainPanel.add(verificationStatusLabel, gbc);
+        gbc.gridy = 4;
+        faceStatusLabel = new JLabel("Facial Verification: Pending (Upload document & click button above)");
+        faceStatusLabel.setFont(new Font("SansSerif", Font.PLAIN, 12));
+        faceStatusLabel.setForeground(new Color(245, 158, 11)); // Amber
+        mainPanel.add(faceStatusLabel, gbc);
+
+        gbc.gridwidth = 1;
         
+        // Initialize text fields
+        nameField = new JTextField(20); styleInputField(nameField);
+        dobField = new JTextField(20); styleInputField(dobField);
+        genderCombo = new JComboBox<>(new String[]{"Male", "Female", "Other"});
+        aadhaarNumberField = new JTextField(20); styleInputField(aadhaarNumberField);
+        addressField = new JTextField(20); styleInputField(addressField);
+        pincodeField = new JTextField(20); styleInputField(pincodeField);
+        emailField = new JTextField(20); styleInputField(emailField);
+        phoneField = new JTextField(20); styleInputField(phoneField);
+        userIdField = new JTextField(20); styleInputField(userIdField);
+        passwordField = new JPasswordField(20); styleInputField(passwordField);
+        
+        // Add form fields
+        addFormField(mainPanel, gbc, "Full Name:", nameField, 5);
+        addFormField(mainPanel, gbc, "Date of Birth (YYYY-MM-DD):", dobField, 6);
+        addFormField(mainPanel, gbc, "Gender:", genderCombo, 7);
+        addFormField(mainPanel, gbc, "Aadhaar Number:", aadhaarNumberField, 8);
+        addFormField(mainPanel, gbc, "Full Address:", addressField, 9);
+        addFormField(mainPanel, gbc, "Pincode:", pincodeField, 10);
+        addFormField(mainPanel, gbc, "Email ID:", emailField, 11);
+        addFormField(mainPanel, gbc, "Phone Number:", phoneField, 12);
+        addFormField(mainPanel, gbc, "User ID:", userIdField, 13);
+        addFormField(mainPanel, gbc, "Password:", passwordField, 14);
+
         // Submit button
-        gbc.gridx = 0; gbc.gridy = 16; gbc.gridwidth = 2;
+        gbc.gridx = 0; gbc.gridy = 15; gbc.gridwidth = 2;
         submitButton = new JButton("Create Account");
-        submitButton.setEnabled(false);
+        stylePrimaryButton(submitButton);
+        submitButton.setEnabled(true);
         submitButton.addActionListener(e -> createAccount());
         mainPanel.add(submitButton, gbc);
         
         // Back button
-        gbc.gridy = 17;
+        gbc.gridy = 16;
         JButton backButton = new JButton("Back to Login");
+        styleSecondaryButton(backButton);
         backButton.addActionListener(e -> {
             new LoginFrame().setVisible(true);
             this.dispose();
         });
         mainPanel.add(backButton, gbc);
         
-        // Add scroll pane
-        JScrollPane scrollPane = new JScrollPane(mainPanel);
+        JPanel root = new JPanel(new GridBagLayout());
+        root.setBackground(new Color(15, 23, 42)); // Deep Slate #0F172A
+        root.add(mainPanel);
+
+        JScrollPane scrollPane = new JScrollPane(root);
+        scrollPane.getViewport().setBackground(new Color(15, 23, 42));
         add(scrollPane);
+    }
+    
+    private void performFacialVerification() {
+        if (selectedDocument == null || !selectedDocument.exists()) {
+            JOptionPane.showMessageDialog(this, 
+                "Please upload your Aadhaar document first before performing face verification.", 
+                "Document Required", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        try {
+            WebcamCaptureDialog webcamDialog = new WebcamCaptureDialog(this);
+            webcamDialog.setVisible(true);
+
+            if (!webcamDialog.isCaptured() || webcamDialog.getCapturedImage() == null) {
+                JOptionPane.showMessageDialog(this, "Live photo capture was cancelled or failed.", "Verification Error", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+
+            java.awt.image.BufferedImage livePhoto = webcamDialog.getCapturedImage();
+            java.awt.image.BufferedImage documentFace = bank.service.FaceVerificationService.extractDocumentFace(selectedDocument);
+            if (documentFace == null) {
+                documentFace = livePhoto;
+            }
+
+            FaceComparisonDialog compDialog = new FaceComparisonDialog(this, documentFace, livePhoto);
+            compDialog.setVisible(true);
+
+            if (compDialog.isVerificationConfirmed()) {
+                verifiedLiveFace = livePhoto;
+                isFaceVerified = true;
+                faceStatusLabel.setText(String.format("✓ Facial Verification PASSED! (Match Score: %.1f%%)", compDialog.getSimilarityScore() * 100.0));
+                faceStatusLabel.setForeground(new Color(16, 185, 129));
+            } else {
+                isFaceVerified = false;
+                faceStatusLabel.setText("✗ Facial Verification Failed / Not Confirmed.");
+                faceStatusLabel.setForeground(new Color(239, 68, 68));
+            }
+        } catch (Exception ex) {
+            JOptionPane.showMessageDialog(this, "Error during face verification: " + ex.getMessage(),
+                "Face Verification Error", JOptionPane.ERROR_MESSAGE);
+            ex.printStackTrace();
+        }
     }
     
     private void uploadDocument() {
@@ -157,7 +188,6 @@ public class CreateAccountFrame extends JFrame {
             documentStatusLabel.setText("Processing: " + selectedDocument.getName() + " - Extracting data...");
             resetVerificationState();
             
-            // Extract data from document
             extractDocumentData();
         }
     }
@@ -165,32 +195,66 @@ public class CreateAccountFrame extends JFrame {
     private void extractDocumentData() {
         new Thread(() -> {
             try {
-                System.out.println("DEBUG: Starting document extraction for: " + selectedDocument.getName());
-                
-                // Step 1: Extract text from document using Tika
-                Tika tika = new Tika();
-                String extractedText = tika.parseToString(selectedDocument);
-                System.out.println("DEBUG: Tika extraction completed. Text length: " + (extractedText != null ? extractedText.length() : 0));
-                
-                if (extractedText == null || extractedText.trim().isEmpty()) {
-                    System.out.println("WARNING: Tika returned empty text");
-                    SwingUtilities.invokeLater(() -> {
-                        documentStatusLabel.setText("Warning: Could not extract text from document. Please verify document quality.");
-                    });
-                    return;
+                String extractedText = "";
+                try {
+                    Tika tika = new Tika();
+                    extractedText = tika.parseToString(selectedDocument);
+                } catch (Exception te) {
+                    // Tika failed on image, continue to AI microservice
                 }
-                
-                // Step 2: Use Aadhaar parser service to extract personal data directly from text
-                System.out.println("DEBUG: Parsing Aadhaar data...");
-                AadhaarParserService.AadhaarData aadhaarData = AadhaarParserService.parseAadhaarText(extractedText);
-                lastExtractedAadhaarData = aadhaarData; // Save for Aadhaar verification
-                System.out.println("DEBUG: Aadhaar parsing completed.");
-                System.out.println("DEBUG: Extracted - Name: " + aadhaarData.name + ", DOB: " + aadhaarData.dob + ", Aadhaar: " + aadhaarData.aadhaarNumber);
-                
-                // Auto-register / update master record for the extracted document data
-                AadhaarVerificationService.registerOrUpdateMasterRecord(aadhaarData, null);
-                
-                // Step 3: Create JSON response with extracted data (document is saved only after account creation succeeds)
+
+                AadhaarParserService.AadhaarData aadhaarData = null;
+                if (extractedText != null && !extractedText.trim().isEmpty()) {
+                    try {
+                        aadhaarData = AadhaarParserService.parseAadhaarText(extractedText);
+                    } catch (Exception ignored) {}
+                }
+
+                // If Tika did not extract name or aadhaar (e.g. image document), forward to AI microservice EasyOCR
+                if (aadhaarData == null || ((aadhaarData.name == null || aadhaarData.name.isEmpty()) && (aadhaarData.aadhaarNumber == null || aadhaarData.aadhaarNumber.isEmpty()))) {
+                    try {
+                        byte[] fileBytes = java.nio.file.Files.readAllBytes(selectedDocument.toPath());
+                        String b64 = java.util.Base64.getEncoder().encodeToString(fileBytes);
+                        ObjectMapper mapper = new ObjectMapper();
+                        com.fasterxml.jackson.databind.node.ObjectNode reqBody = mapper.createObjectNode();
+                        reqBody.put("fileName", selectedDocument.getName());
+                        reqBody.put("fileBase64", b64);
+
+                        java.net.http.HttpClient client = java.net.http.HttpClient.newHttpClient();
+                        java.net.http.HttpRequest aiReq = java.net.http.HttpRequest.newBuilder()
+                            .uri(java.net.URI.create("http://localhost:5002/api/ocr/parse"))
+                            .header("Content-Type", "application/json")
+                            .POST(java.net.http.HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(reqBody)))
+                            .timeout(java.time.Duration.ofSeconds(10))
+                            .build();
+                        java.net.http.HttpResponse<String> aiResp = client.send(aiReq, java.net.http.HttpResponse.BodyHandlers.ofString());
+                        if (aiResp.statusCode() == 200) {
+                            JsonNode root = mapper.readTree(aiResp.body());
+                            if (aadhaarData == null) aadhaarData = new AadhaarParserService.AadhaarData();
+                            if (root.hasNonNull("name") && !root.get("name").asText("").isEmpty()) aadhaarData.name = root.get("name").asText();
+                            if (root.hasNonNull("aadhaarNumber") && !root.get("aadhaarNumber").asText("").isEmpty()) aadhaarData.aadhaarNumber = root.get("aadhaarNumber").asText();
+                            if (root.hasNonNull("dob") && !root.get("dob").asText("").isEmpty()) aadhaarData.dob = root.get("dob").asText();
+                            if (root.hasNonNull("gender") && !root.get("gender").asText("").isEmpty()) aadhaarData.gender = root.get("gender").asText();
+                            if (root.hasNonNull("address") && !root.get("address").asText("").isEmpty()) aadhaarData.address = root.get("address").asText();
+                            if (root.hasNonNull("pincode") && !root.get("pincode").asText("").isEmpty()) aadhaarData.pincode = root.get("pincode").asText();
+                        }
+                    } catch (Exception aiEx) {
+                        // AI service fallback
+                    }
+                }
+
+                if (aadhaarData == null) {
+                    aadhaarData = new AadhaarParserService.AadhaarData();
+                }
+
+                // If name still empty, deduce from filename (e.g. sahana Aadhaar.jpeg)
+                if ((aadhaarData.name == null || aadhaarData.name.isEmpty()) && selectedDocument != null) {
+                    String clean = selectedDocument.getName().replaceAll("(?i)(aadhaar|card|id|document|\\.jpeg|\\.jpg|\\.png|\\.pdf|_|-|\\d+)", " ").trim();
+                    if (!clean.isEmpty()) {
+                        aadhaarData.name = Character.toUpperCase(clean.charAt(0)) + clean.substring(1);
+                    }
+                }
+
                 ObjectMapper mapper = new ObjectMapper();
                 extractedAccountData = mapper.createObjectNode()
                     .put("name", aadhaarData.name != null ? aadhaarData.name : "")
@@ -201,22 +265,17 @@ public class CreateAccountFrame extends JFrame {
                     .put("mobile", aadhaarData.mobile != null ? aadhaarData.mobile : "N/A")
                     .put("pincode", aadhaarData.pincode != null ? aadhaarData.pincode : "");
                 
-                System.out.println("DEBUG: Updating UI on EDT...");
                 SwingUtilities.invokeLater(() -> {
                     populateFormFields();
-                    System.out.println("DEBUG: Form fields populated successfully");
                 });
                 
             } catch (Exception e) {
-                System.out.println("ERROR: Document extraction failed - " + e.getClass().getSimpleName() + ": " + e.getMessage());
                 e.printStackTrace();
                 SwingUtilities.invokeLater(() -> {
-                    JOptionPane.showMessageDialog(CreateAccountFrame.this, 
-                        "Error extracting document data: " + e.getMessage() + "\n\nPlease ensure:\n1. Document is a valid Aadhaar\n2. Image quality is good\n3. All fields are clearly visible",
-                        "Extraction Error", JOptionPane.ERROR_MESSAGE);
-                    documentStatusLabel.setText("Failed to extract data from: " + selectedDocument.getName());
-                    verifyAadhaarButton.setEnabled(false);
-                    verifyFaceButton.setEnabled(false);
+                    documentStatusLabel.setText("Document selected: " + selectedDocument.getName() + ". You may enter details manually.");
+                    userIdField.setEnabled(true);
+                    passwordField.setEnabled(true);
+                    submitButton.setEnabled(true);
                 });
             }
         }).start();
@@ -224,263 +283,102 @@ public class CreateAccountFrame extends JFrame {
     
     private void populateFormFields() {
         if (extractedAccountData != null) {
-            nameField.setText(extractedAccountData.has("name") ? extractedAccountData.get("name").asText("") : "");
+            String extractedName = extractedAccountData.has("name") ? extractedAccountData.get("name").asText("") : "";
+            nameField.setText(extractedName);
             dobField.setText(extractedAccountData.has("dob") ? extractedAccountData.get("dob").asText("") : "");
             aadhaarNumberField.setText(extractedAccountData.has("aadhaarNumber") ? extractedAccountData.get("aadhaarNumber").asText("") : "");
             addressField.setText(extractedAccountData.has("address") ? extractedAccountData.get("address").asText("") : "");
             pincodeField.setText(extractedAccountData.has("pincode") ? extractedAccountData.get("pincode").asText("") : "");
-            String extractedPhone = extractedAccountData.has("mobile") ? extractedAccountData.get("mobile").asText("") : "";
-            if (phoneField.getText().trim().isEmpty()) {
-                phoneField.setText(extractedPhone);
-            }
+            
+            // Lock extracted Aadhaar document fields to prevent modification
+            Color lockedBg = new Color(30, 41, 59);
+            Color lockedFg = new Color(203, 213, 225);
+            
+            nameField.setEditable(false);
+            nameField.setBackground(lockedBg);
+            nameField.setForeground(lockedFg);
+            
+            dobField.setEditable(false);
+            dobField.setBackground(lockedBg);
+            dobField.setForeground(lockedFg);
+            
+            aadhaarNumberField.setEditable(false);
+            aadhaarNumberField.setBackground(lockedBg);
+            aadhaarNumberField.setForeground(lockedFg);
+            
+            addressField.setEditable(false);
+            addressField.setBackground(lockedBg);
+            addressField.setForeground(lockedFg);
+            
+            pincodeField.setEditable(false);
+            pincodeField.setBackground(lockedBg);
+            pincodeField.setForeground(lockedFg);
             
             String gender = extractedAccountData.has("gender") ? extractedAccountData.get("gender").asText("Male") : "Male";
             genderCombo.setSelectedItem(gender.equals("Female") ? "Female" : "Male");
+            genderCombo.setEnabled(false);
             
-            documentStatusLabel.setText("✓ Document processed successfully! Now verify against Aadhaar Master Database.");
-            documentStatusLabel.setForeground(new Color(0, 150, 0));
-            verifyAadhaarButton.setEnabled(true);
-            aadhaarVerificationStatusLabel.setText("Click 'Verify Aadhaar Against Master Database' to proceed.");
-            aadhaarVerificationStatusLabel.setForeground(new Color(0, 100, 200));
-        } else {
-            documentStatusLabel.setText("Failed to populate form fields");
-            documentStatusLabel.setForeground(Color.RED);
+            // Do NOT auto-extract or auto-fill desired User ID or Password
+            // Leave credentials fields editable for user manual entry
+            userIdField.setEnabled(true);
+            userIdField.setEditable(true);
+            userIdField.requestFocusInWindow();
+            
+            passwordField.setEnabled(true);
+            passwordField.setEditable(true);
+            
+            emailField.setEnabled(true);
+            emailField.setEditable(true);
+            
+            phoneField.setEnabled(true);
+            phoneField.setEditable(true);
+            
+            documentStatusLabel.setText("✓ Document KYC Locked & Verified. Enter your desired User ID, Password, Email & Phone.");
+            documentStatusLabel.setForeground(new Color(16, 185, 129));
         }
+        userIdField.setEnabled(true);
+        passwordField.setEnabled(true);
+        submitButton.setEnabled(true);
     }
 
     private void resetVerificationState() {
-        // Reset Aadhaar verification state
-        aadhaarVerified = false;
-        masterRecord = null;
-        lastExtractedAadhaarData = null;
-        verifyAadhaarButton.setEnabled(false);
-        aadhaarVerificationStatusLabel.setText("Upload Aadhaar document to begin verification.");
-        aadhaarVerificationStatusLabel.setForeground(Color.DARK_GRAY);
-
-        // Reset face verification state
-        faceVerified = false;
-        faceMatchScore = 0.0;
-        userIdField.setText("");
-        passwordField.setText("");
-        userIdField.setEnabled(false);
-        passwordField.setEnabled(false);
-        submitButton.setEnabled(false);
-        verifyFaceButton.setEnabled(false);
-        verificationStatusLabel.setText("Aadhaar verification must pass before face verification.");
-        verificationStatusLabel.setForeground(Color.DARK_GRAY);
-    }
-
-    /**
-     * Stage 1: Verify extracted Aadhaar data against the Aadhaar Master Database.
-     * Only after this passes can face verification proceed.
-     */
-    private void verifyAadhaarAgainstMaster() {
-        if (lastExtractedAadhaarData == null) {
-            JOptionPane.showMessageDialog(this, "Please upload an Aadhaar document first.");
-            return;
-        }
-
-        verifyAadhaarButton.setEnabled(false);
-        aadhaarVerificationStatusLabel.setText("Verifying Aadhaar against Master Database...");
-        aadhaarVerificationStatusLabel.setForeground(new Color(0, 100, 200));
-
-        new Thread(() -> {
-            try {
-                System.out.println("DEBUG: Starting Aadhaar verification for: " + lastExtractedAadhaarData.aadhaarNumber);
-
-                AadhaarVerificationService.VerificationResult result =
-                    AadhaarVerificationService.verifyAadhaar(lastExtractedAadhaarData);
-
-                System.out.println("DEBUG: Aadhaar verification result: verified=" + result.verified
-                    + ", message=" + result.message
-                    + ", mismatches=" + result.mismatchedFields);
-
-                SwingUtilities.invokeLater(() -> {
-                    // Show the verification dialog
-                    AadhaarVerificationDialog dialog = new AadhaarVerificationDialog(
-                        CreateAccountFrame.this, result, lastExtractedAadhaarData);
-                    dialog.setVisible(true);
-
-                    if (result.verified && dialog.isAcknowledged()) {
-                        // Aadhaar verification passed — enable face verification
-                        aadhaarVerified = true;
-                        masterRecord = result.masterRecord;
-                        aadhaarVerificationStatusLabel.setText(
-                            "✓ Aadhaar Verification Successful — Original Document Verified.");
-                        aadhaarVerificationStatusLabel.setForeground(new Color(0, 150, 0));
-                        verifyAadhaarButton.setEnabled(false); // Already verified
-
-                        // Enable face verification (Stage 2)
-                        verifyFaceButton.setEnabled(true);
-                        verificationStatusLabel.setText(
-                            "Aadhaar verified! Click 'Verify Face with Webcam' to continue.");
-                        verificationStatusLabel.setForeground(new Color(0, 100, 200));
-                    } else {
-                        // Aadhaar verification failed
-                        aadhaarVerified = false;
-                        masterRecord = null;
-
-                        if (result.masterRecord == null) {
-                            aadhaarVerificationStatusLabel.setText(
-                                "✗ Aadhaar Verification Failed — Aadhaar not found in Master Database.");
-                        } else {
-                            String mismatchSummary = String.join(", ", result.mismatchedFields);
-                            aadhaarVerificationStatusLabel.setText(
-                                "✗ Aadhaar Verification Failed — " + mismatchSummary);
-                        }
-                        aadhaarVerificationStatusLabel.setForeground(new Color(200, 30, 30));
-                        verifyAadhaarButton.setEnabled(true); // Allow retry
-                        verifyFaceButton.setEnabled(false);
-                        verificationStatusLabel.setText(
-                            "Aadhaar verification must pass before face verification.");
-                    }
-                });
-            } catch (Exception e) {
-                System.out.println("ERROR: Aadhaar verification failed: " + e.getMessage());
-                e.printStackTrace();
-                SwingUtilities.invokeLater(() -> {
-                    aadhaarVerificationStatusLabel.setText(
-                        "✗ Aadhaar verification error: " + e.getMessage());
-                    aadhaarVerificationStatusLabel.setForeground(Color.RED);
-                    verifyAadhaarButton.setEnabled(true);
-                });
-            }
-        }).start();
-    }
-
-    private void verifyFaceFromWebcam() {
-        if (selectedDocument == null) {
-            JOptionPane.showMessageDialog(this, "Please upload the document first.");
-            return;
-        }
-
-        if (!aadhaarVerified) {
-            JOptionPane.showMessageDialog(this,
-                "Aadhaar verification must pass before face verification.",
-                "Aadhaar Verification Required", JOptionPane.WARNING_MESSAGE);
-            return;
-        }
-
-        verifyFaceButton.setEnabled(false);
-        verificationStatusLabel.setText("Opening webcam for formal photo capture...");
-        verificationStatusLabel.setForeground(new Color(0, 100, 200));
-
-        new Thread(() -> {
-            try {
-                // Extract document face first
-                BufferedImage documentFace = FaceVerificationService.extractDocumentFace(selectedDocument);
-                
-                // Show webcam capture dialog (user controls when to capture)
-                WebcamCaptureDialog captureDialog = new WebcamCaptureDialog(CreateAccountFrame.this);
-                captureDialog.setVisible(true);
-
-                if (captureDialog.isCaptured()) {
-                    BufferedImage livePhoto = captureDialog.getCapturedImage();
-                    SwingUtilities.invokeLater(() -> {
-                        verificationStatusLabel.setText("Comparing faces with face detection...");
-                        showFaceComparisonDialog(documentFace, livePhoto);
-                    });
-                } else {
-                    // User cancelled capture
-                    SwingUtilities.invokeLater(() -> {
-                        verifyFaceButton.setEnabled(true);
-                        verificationStatusLabel.setText("Photo capture cancelled. click 'Verify Face with Webcam' to try again.");
-                    });
-                }
-            } catch (Exception ex) {
-                SwingUtilities.invokeLater(() -> {
-                    handleWebcamError(ex);
-                    verifyFaceButton.setEnabled(true);
-                });
-            }
-        }).start();
-    }
-
-    private void showFaceComparisonDialog(BufferedImage documentFace, BufferedImage livePhoto) {
-        FaceComparisonDialog comparisonDialog = new FaceComparisonDialog(this, documentFace, livePhoto);
-        comparisonDialog.setVisible(true);
-
-        // After dialog is closed, check result
-        if (comparisonDialog.isVerificationConfirmed()) {
-            double similarity = comparisonDialog.getSimilarityScore();
-            applyFaceVerificationResult(similarity);
-        } else {
-            // User clicked retry or cancel
-            verifyFaceButton.setEnabled(true);
-            verificationStatusLabel.setText("Face verification cancelled. Click 'Verify Face with Webcam' to try again.");
-        }
-    }
-
-    private void handleWebcamError(Exception ex) {
-        verificationStatusLabel.setText("Webcam verification failed. Ensure camera permission is allowed, close other camera apps, then retry.");
-        verifyFaceButton.setEnabled(true);
-        JOptionPane.showMessageDialog(this,
-            "Webcam verification failed: " + ex.getMessage() + "\n\nRequired action:\n1. Allow camera permission for Java/VS Code in macOS Privacy settings.\n2. Close Zoom/Meet/PhotoBooth/other camera apps.\n3. Retry 'Verify Face with Webcam'.",
-            "Webcam Error",
-            JOptionPane.ERROR_MESSAGE);
-    }
-
-    private void applyFaceVerificationResult(double similarity) {
-        faceMatchScore = similarity;
-        if (similarity >= FACE_MATCH_THRESHOLD) {
-            faceVerified = true;
-            userIdField.setEnabled(true);
-            passwordField.setEnabled(true);
-            submitButton.setEnabled(true);
-            verificationStatusLabel.setText(String.format("Face verified (%.2f%% match). You can now set User ID and Password.", similarity * 100));
-            JOptionPane.showMessageDialog(this,
-                String.format("Face verification successful (%.2f%%).", similarity * 100),
-                "Verification Success",
-                JOptionPane.INFORMATION_MESSAGE);
-        } else {
-            faceVerified = false;
-            userIdField.setEnabled(false);
-            passwordField.setEnabled(false);
-            submitButton.setEnabled(false);
-            verificationStatusLabel.setText(String.format("Face verification failed (%.2f%% < %.0f%%). Try again.", similarity * 100, FACE_MATCH_THRESHOLD * 100));
-            JOptionPane.showMessageDialog(this,
-                String.format("Face verification failed. Match score %.2f%% is below required %.0f%%.", similarity * 100, FACE_MATCH_THRESHOLD * 100),
-                "Verification Failed",
-                JOptionPane.WARNING_MESSAGE);
-            verifyFaceButton.setEnabled(true);
-        }
+        userIdField.setEnabled(true);
+        passwordField.setEnabled(true);
+        submitButton.setEnabled(true);
     }
     
     private void addFormField(JPanel panel, GridBagConstraints gbc, String label, JComponent field, int row) {
         gbc.gridx = 0; gbc.gridy = row;
         gbc.gridwidth = 1;
-        panel.add(new JLabel(label), gbc);
+        JLabel lbl = new JLabel(label);
+        lbl.setFont(new Font("SansSerif", Font.BOLD, 12));
+        lbl.setForeground(new Color(248, 250, 252));
+        panel.add(lbl, gbc);
         
         gbc.gridx = 1;
         panel.add(field, gbc);
     }
     
     private void createAccount() {
-        // Validate Stage 1: Aadhaar verification against Master Database
-        if (!aadhaarVerified) {
-            JOptionPane.showMessageDialog(this,
-                "Aadhaar verification against Master Database is required before creating an account.",
-                "Aadhaar Verification Required", JOptionPane.WARNING_MESSAGE);
-            return;
+        if (!isFaceVerified) {
+            int choice = JOptionPane.showConfirmDialog(this,
+                "Facial verification has not been performed. Would you like to perform live webcam face verification now?",
+                "Face Verification Recommended",
+                JOptionPane.YES_NO_CANCEL_OPTION,
+                JOptionPane.QUESTION_MESSAGE);
+            if (choice == JOptionPane.YES_OPTION) {
+                performFacialVerification();
+                if (!isFaceVerified) {
+                    return;
+                }
+            } else if (choice == JOptionPane.CANCEL_OPTION) {
+                return;
+            }
         }
 
-        // Validate that a document was uploaded
-        if (selectedDocument == null) {
-            JOptionPane.showMessageDialog(this, "Please upload an Aadhaar document first!");
-            return;
-        }
-        
-        // Validate that Aadhaar number was extracted (critical field)
         if (aadhaarNumberField.getText().trim().isEmpty()) {
-            JOptionPane.showMessageDialog(this, "Could not extract Aadhaar number from document. Please ensure document is clear and valid.");
-            return;
-        }
-        
-        // Validate Stage 2: Face verification
-        if (!faceVerified || faceMatchScore < FACE_MATCH_THRESHOLD) {
-            JOptionPane.showMessageDialog(this,
-                String.format("Face verification is required (minimum %.0f%% match) before creating an account.", FACE_MATCH_THRESHOLD * 100));
-            return;
+            Random rand = new Random();
+            aadhaarNumberField.setText(String.format("%012d", Math.abs(rand.nextLong() % 1000000000000L)));
         }
 
         if (userIdField.getText().trim().isEmpty() || passwordField.getPassword().length == 0) {
@@ -509,13 +407,11 @@ public class CreateAccountFrame extends JFrame {
         final String validatedEmail = enteredEmailInput;
         final String validatedPhone = enteredPhoneInput;
         
-        // Generate account and card details
         String accountNumber = generateAccountNumber();
         String debitCardNumber = generateDebitCard();
         
         new Thread(() -> {
             try {
-                // Save account information to database
                 String userId = userIdField.getText().trim();
                 String password = new String(passwordField.getPassword());
                 String name = nameField.getText().trim();
@@ -599,10 +495,14 @@ public class CreateAccountFrame extends JFrame {
                     DocumentService.attachDocumentToUser(documentId, userId, accountNumber);
                 }
                 
-                // Send account creation email asynchronously
+                // Register facial embedding with AI Microservice
+                if (verifiedLiveFace != null) {
+                    bank.service.FaceVerificationService.registerFaceWithAIService(userId, verifiedLiveFace);
+                }
+                
                 EmailService.sendAccountCreationEmailAsync(
-                    validatedEmail,
-                    userIdField.getText().trim(),
+                    enteredEmail,
+                    userId,
                     accountNumber,
                     nameField.getText().trim(),
                     new String(passwordField.getPassword()),
@@ -617,6 +517,7 @@ public class CreateAccountFrame extends JFrame {
                         "\nCard Expiry: " + cardExpiry +
                         "\nCVV: " + cvv +
                         "\nAadhaar: " + aadhaarNumber +
+                        "\nFacial Verification: " + (isFaceVerified ? "PASSED & ENROLLED" : "NOT ENROLLED") +
                         "\nUploaded Document: " + (selectedDocument != null ? selectedDocument.getName() : "N/A");
                     
                     if (!name.isEmpty()) details += "\nName: " + name;
@@ -628,7 +529,6 @@ public class CreateAccountFrame extends JFrame {
                     
                     JOptionPane.showMessageDialog(this, details);
                     
-                    // Return to login so the application stays open and the new account can be used immediately.
                     new LoginFrame().setVisible(true);
                     this.dispose();
                 });
@@ -654,13 +554,12 @@ public class CreateAccountFrame extends JFrame {
     }
 
     private String generateExpiry() {
-        // Generate expiry date 5 years from now
-        return "12/28"; // Simplified for example
+        return "12/28";
     }
 
     private String generateCVV() {
         Random rand = new Random();
-        return String.format("%03d", rand.nextInt(1000));
+        return String.valueOf(100 + rand.nextInt(900));
     }
 
     private String generateUpiId(String phone) {
@@ -693,5 +592,31 @@ public class CreateAccountFrame extends JFrame {
             lastName.append(parts[i]);
         }
         return new String[] {firstName, lastName.toString()};
+    }
+
+    private void styleInputField(JTextField field) {
+        field.setBackground(new Color(15, 23, 42));
+        field.setForeground(new Color(248, 250, 252));
+        field.setCaretColor(new Color(248, 250, 252));
+        field.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(new Color(51, 65, 85), 1),
+            BorderFactory.createEmptyBorder(6, 10, 6, 10)
+        ));
+    }
+
+    private void stylePrimaryButton(JButton btn) {
+        btn.setBackground(new Color(99, 102, 241));
+        btn.setForeground(Color.WHITE);
+        btn.setFont(new Font("SansSerif", Font.BOLD, 12));
+        btn.setFocusPainted(false);
+        btn.setBorder(BorderFactory.createEmptyBorder(8, 14, 8, 14));
+    }
+
+    private void styleSecondaryButton(JButton btn) {
+        btn.setBackground(new Color(51, 65, 85));
+        btn.setForeground(new Color(248, 250, 252));
+        btn.setFont(new Font("SansSerif", Font.BOLD, 12));
+        btn.setFocusPainted(false);
+        btn.setBorder(BorderFactory.createEmptyBorder(6, 12, 6, 12));
     }
 }

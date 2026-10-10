@@ -44,3 +44,5 @@ Thumbs.db
 
 # Misc
 .cp.txt
+ocr-service/venv/
+ocr-service/__pycache__/

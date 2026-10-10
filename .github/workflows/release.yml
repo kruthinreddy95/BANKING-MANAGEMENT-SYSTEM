@@ -1,0 +1,105 @@
+# ================================================================
+#  SOUND Banking — Release Build
+#  Triggered manually via "Run workflow" button on GitHub,
+#  or automatically when you push a version tag (e.g. v1.2.0).
+#
+#  Builds JAR + web dist, then creates a GitHub Release with
+#  both artifacts attached.
+# ================================================================
+
+name: Release Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 1.0.0)"
+        required: true
+        default: "1.0.0"
+  push:
+    tags:
+      - "v*.*.*"
+
+jobs:
+  build-and-release:
+    name: "Build & Create GitHub Release"
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write   # needed to create a GitHub Release
+
+    steps:
+      - name: "Checkout"
+        uses: actions/checkout@v4
+
+      # ---------- Java ----------
+      - name: "Set up JDK 17"
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+
+      - name: "Build JAR"
+        run: mvn -B package -DskipTests --no-transfer-progress
+
+      # ---------- Frontend ----------
+      - name: "Set up Node.js 20"
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: "Install & build web"
+        working-directory: web
+        run: |
+          npm ci --prefer-offline
+          npm run build
+
+      # ---------- Zip artifacts ----------
+      - name: "Zip web dist"
+        run: |
+          cd src/main/resources/web
+          zip -r ../../../../web-dist.zip .
+          cd ../../../..
+
+      - name: "Rename JAR"
+        run: |
+          JAR=$(ls target/*.jar | head -1)
+          cp "$JAR" banking-system.jar
+
+      # ---------- Determine version ----------
+      - name: "Resolve version"
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            echo "tag=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+          else
+            echo "tag=v${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
+          fi
+
+      # ---------- GitHub Release ----------
+      - name: "Create GitHub Release"
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: "SOUND Banking ${{ steps.version.outputs.tag }}"
+          body: |
+            ## What's in this release
+
+            | Artifact | Description |
+            |---|---|
+            | `banking-system.jar` | Executable JAR — Java desktop + web server |
+            | `web-dist.zip`       | React/Vite production build (web assets) |
+
+            ### How to run
+            ```bash
+            java -jar banking-system.jar
+            # Web server starts on http://localhost:8080
+            ```
+          files: |
+            banking-system.jar
+            web-dist.zip
+          draft: false
+          prerelease: false

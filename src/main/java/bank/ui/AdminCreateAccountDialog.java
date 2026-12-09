@@ -228,11 +228,15 @@ public class AdminCreateAccountDialog extends JDialog {
                     }
                 }
 
+                String debitCard = generateDebitCard();
+                String cardExpiry = generateExpiry();
+                String cvv = generateCVV();
+
                 // Insert into users table
                 try (PreparedStatement insertStmt = conn.prepareStatement(
                     "INSERT INTO users (user_id, account_number, aadhaar_number, first_name, last_name, " +
-                        "email, phone, gender, address, pincode, password, balance, upi_id) " +
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+                        "email, phone, gender, address, pincode, password, balance, upi_id, debit_card, card_expiry, cvv) " +
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
                     insertStmt.setString(1, userId);
                     insertStmt.setString(2, accountNumber);
                     insertStmt.setString(3, aadhaar);
@@ -250,6 +254,9 @@ public class AdminCreateAccountDialog extends JDialog {
                     } else {
                         insertStmt.setString(13, upiId);
                     }
+                    insertStmt.setString(14, debitCard);
+                    insertStmt.setString(15, cardExpiry);
+                    insertStmt.setString(16, cvv);
                     insertStmt.executeUpdate();
                 }
 
@@ -312,5 +319,19 @@ public class AdminCreateAccountDialog extends JDialog {
             password.append(chars.charAt(rand.nextInt(chars.length())));
         }
         return password.toString();
+    }
+
+    private String generateDebitCard() {
+        Random rand = new Random();
+        return String.format("%015d", Math.abs(rand.nextLong() % 1000000000000000L));
+    }
+
+    private String generateExpiry() {
+        return "12/28";
+    }
+
+    private String generateCVV() {
+        Random rand = new Random();
+        return String.valueOf(100 + rand.nextInt(900));
     }
 }

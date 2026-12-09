@@ -158,12 +158,25 @@ public class AdminSendEmailDialog extends JDialog {
                 return;
             }
 
+            if (!EmailService.isSmtpConfigured()) {
+                String appPass = JOptionPane.showInputDialog(this,
+                    "Gmail App Password is required for " + EmailService.getAdminEmail() + ":\n" +
+                    "(Generate a 16-character App Password in Google Account Security settings)",
+                    "SMTP Credentials Required",
+                    JOptionPane.QUESTION_MESSAGE);
+                if (appPass != null && !appPass.trim().isEmpty()) {
+                    EmailService.setSmtpPassword(appPass);
+                } else {
+                    return;
+                }
+            }
+
             // Send email using EmailService
-            String fullMessage = message + "\n\n---\nThis email was sent by Bank Admin.\n\nRegards,\nBank Management";
+            String fullMessage = message + "\n\n---\nThis email was sent by Bank Admin (" + EmailService.getAdminEmail() + ").\n\nRegards,\nBank Management";
             EmailService.sendTransactionEmail(customerEmail, subject, fullMessage);
 
             JOptionPane.showMessageDialog(this, 
-                "Email sent successfully to " + customerEmail, 
+                "Email sent successfully from " + EmailService.getAdminEmail() + " to " + customerEmail, 
                 "Success", 
                 JOptionPane.INFORMATION_MESSAGE);
             dispose();

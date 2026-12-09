@@ -128,8 +128,8 @@ public class LoanService {
 
         try {
             if (userEmail != null && !userEmail.trim().isEmpty() && !"N/A".equalsIgnoreCase(userEmail.trim())) {
-                EmailService.sendTransactionEmail(
-                    userEmail,
+                EmailService.sendTransactionEmailAsync(
+                    userEmail.trim(),
                     "Loan Application Submitted",
                     "Dear Customer,\n\nYour loan application has been submitted successfully.\n"
                         + "Loan Type: " + loanType + "\n"
@@ -138,6 +138,86 @@ public class LoanService {
                         + "Interest Rate: " + String.format("%.2f", interestRate) + "%\n"
                         + "Status: PENDING\n\n"
                         + "Bank will review your application and update the status.\n\nRegards,\nBank"
+                );
+            }
+        } catch (Exception ignored) {
+            // Do not fail submission if email notification fails.
+        }
+    }
+
+    public static void submitLoanApplicationWithDoc(String userId, String loanType, double loanAmount,
+                                                    int tenureMonths, String purpose, String fileName, byte[] docBytes) throws Exception {
+        if (userId == null || userId.trim().isEmpty()) {
+            throw new IllegalArgumentException("User ID is required.");
+        }
+        if (loanType == null || loanType.trim().isEmpty()) {
+            throw new IllegalArgumentException("Loan type is required.");
+        }
+        if (loanAmount <= 0) {
+            throw new IllegalArgumentException("Loan amount must be greater than zero.");
+        }
+        if (tenureMonths <= 0) {
+            throw new IllegalArgumentException("Loan tenure must be greater than zero.");
+        }
+        if (docBytes == null || docBytes.length == 0) {
+            throw new IllegalArgumentException("Required loan document must be uploaded.");
+        }
+
+        String accountNumber = null;
+        String userEmail = null;
+        try (Connection conn = DatabaseConnection.getConnection();
+             PreparedStatement accountStmt = conn.prepareStatement(
+                 "SELECT account_number, email FROM users WHERE user_id = ?")) {
+            accountStmt.setString(1, userId);
+            try (ResultSet rs = accountStmt.executeQuery()) {
+                if (rs.next()) {
+                    accountNumber = rs.getString("account_number");
+                    userEmail = rs.getString("email");
+                }
+            }
+        }
+
+        DocumentService.DocumentInfo loanDoc = DocumentService.saveDocumentBytes(userId, "LOAN", fileName, docBytes, null);
+        double interestRate = getInterestRateForAmount(loanAmount);
+
+        try (Connection conn = DatabaseConnection.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(
+                 "INSERT INTO loan_applications (user_id, account_number, loan_type, loan_amount, tenure_months, purpose, interest_rate, loan_document_id, loan_document_name, status) " +
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')")) {
+            stmt.setString(1, userId);
+            stmt.setString(2, accountNumber);
+            stmt.setString(3, loanType);
+            stmt.setDouble(4, loanAmount);
+            stmt.setInt(5, tenureMonths);
+            stmt.setString(6, purpose);
+            stmt.setDouble(7, interestRate);
+            stmt.setInt(8, loanDoc.documentId);
+            stmt.setString(9, loanDoc.fileName);
+            stmt.executeUpdate();
+        }
+
+        TransactionService.recordSystemTransactionEvent(
+            userId,
+            accountNumber,
+            "LOAN_APPLICATION",
+            loanType,
+            String.format("Loan application submitted with doc '%s'. Amount: %.2f, Tenure: %d months, Interest: %.2f%%", loanDoc.fileName, loanAmount, tenureMonths, interestRate),
+            "SUCCESS"
+        );
+
+        try {
+            if (userEmail != null && !userEmail.trim().isEmpty() && !"N/A".equalsIgnoreCase(userEmail.trim())) {
+                EmailService.sendTransactionEmailAsync(
+                    userEmail.trim(),
+                    "Loan Application Submitted",
+                    "Dear Customer,\n\nYour loan application has been submitted successfully.\n"
+                        + "Loan Type: " + loanType + "\n"
+                        + "Amount: ₹" + String.format("%.2f", loanAmount) + "\n"
+                        + "Tenure: " + tenureMonths + " months\n"
+                        + "Interest Rate: " + String.format("%.2f", interestRate) + "%\n"
+                        + "Document Attached: " + loanDoc.fileName + "\n"
+                        + "Status: PENDING\n\n"
+                        + "SOUND Bank will review your application and update the status.\n\nRegards,\nSOUND Banking"
                 );
             }
         } catch (Exception ignored) {
@@ -185,13 +265,28 @@ public class LoanService {
         processLoan(loanId, adminId, remarks, false);
     }
 
+    public static void requestMoreDocumentsForLoan(int loanId, String adminId, String remarks) throws SQLException {
+        try (Connection conn = DatabaseConnection.getConnection()) {
+            try (PreparedStatement stmt = conn.prepareStatement(
+                "UPDATE loan_applications SET status = 'MORE_INFO_REQUIRED', admin_remarks = ?, processed_at = CURRENT_TIMESTAMP, processed_by = ? WHERE loan_id = ? AND status IN ('PENDING', 'MORE_INFO_REQUIRED')")) {
+                stmt.setString(1, remarks == null || remarks.trim().isEmpty() ? "Additional supporting documents requested by the lending team." : remarks.trim());
+                stmt.setString(2, adminId);
+                stmt.setInt(3, loanId);
+                int updated = stmt.executeUpdate();
+                if (updated == 0) {
+                    throw new SQLException("Loan application could not be moved to more-info state.");
+                }
+            }
+        }
+    }
+
     private static void processLoan(int loanId, String adminId, String remarks, boolean approve) throws SQLException {
         try (Connection conn = DatabaseConnection.getConnection()) {
             conn.setAutoCommit(false);
             try {
                 String userId;
                 String accountNumber;
-                String userEmail;
+                String userEmail = null;
                 double loanAmount;
                 String status;
                 String loanType;
@@ -215,19 +310,25 @@ public class LoanService {
                     }
                 }
 
+                double currentBalance = 0;
                 try (PreparedStatement userStmt = conn.prepareStatement(
-                    "SELECT email FROM users WHERE user_id = ?")) {
+                    "SELECT email, balance FROM users WHERE user_id = ?")) {
                     userStmt.setString(1, userId);
                     try (ResultSet rs = userStmt.executeQuery()) {
-                        userEmail = rs.next() ? rs.getString("email") : null;
+                        if (rs.next()) {
+                            userEmail = rs.getString("email");
+                            currentBalance = rs.getDouble("balance");
+                        }
                     }
                 }
 
-                if (!"PENDING".equalsIgnoreCase(status)) {
+                if (!"PENDING".equalsIgnoreCase(status) && !"MORE_INFO_REQUIRED".equalsIgnoreCase(status)) {
                     throw new IllegalStateException("Loan is already processed. Current status: " + status);
                 }
 
+                double updatedBalance = currentBalance;
                 if (approve) {
+                    updatedBalance = currentBalance + loanAmount;
                     try (PreparedStatement creditStmt = conn.prepareStatement(
                         "UPDATE users SET balance = balance + ? WHERE user_id = ?")) {
                         creditStmt.setDouble(1, loanAmount);
@@ -269,21 +370,24 @@ public class LoanService {
                     "SUCCESS"
                 );
 
+                conn.commit();
+
                 try {
                     if (userEmail != null && !userEmail.trim().isEmpty() && !"N/A".equalsIgnoreCase(userEmail.trim())) {
                         if (approve) {
-                            EmailService.sendLoanApprovalEmail(
-                                userEmail,
+                            EmailService.sendLoanApprovalEmailAsync(
+                                userEmail.trim(),
                                 userId,
                                 accountNumber,
                                 loanType,
                                 loanAmount,
                                 tenureMonths,
-                                interestRate
+                                interestRate,
+                                updatedBalance
                             );
                         } else {
-                            EmailService.sendLoanRejectionEmail(
-                                userEmail,
+                            EmailService.sendLoanRejectionEmailAsync(
+                                userEmail.trim(),
                                 userId,
                                 accountNumber,
                                 loanType,
@@ -295,8 +399,6 @@ public class LoanService {
                 } catch (Exception ignored) {
                     // Do not rollback decision when email fails.
                 }
-
-                conn.commit();
             } catch (SQLException | RuntimeException ex) {
                 conn.rollback();
                 throw ex;

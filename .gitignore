@@ -46,3 +46,7 @@ Thumbs.db
 .cp.txt
 ocr-service/venv/
 ocr-service/__pycache__/
+
+# Large AI model weights (auto-downloaded at runtime)
+ai-service/buffalo_s/
+ai-service/models/

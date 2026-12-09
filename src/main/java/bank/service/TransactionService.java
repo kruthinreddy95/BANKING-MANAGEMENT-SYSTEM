@@ -60,6 +60,14 @@ public class TransactionService {
             throw new IllegalArgumentException("Amount must be greater than zero.");
         }
 
+        // Fraud Detection Pre-Authorization Screening
+        FraudDetectionService.FraudAssessment assessment = FraudDetectionService.evaluateTransaction(
+            fromUserId, amount, toAccountNumber, channel
+        );
+        if (!assessment.allowed) {
+            throw new SecurityException("Transaction blocked by Fraud Sentry: " + assessment.riskReason);
+        }
+
         try (Connection conn = DatabaseConnection.getConnection()) {
             conn.setAutoCommit(false);
             try {
@@ -85,13 +93,15 @@ public class TransactionService {
 
                 String receiverUserId = null;
                 String receiverEmail = null;
+                double receiverBalance = 0;
                 try (PreparedStatement receiverStmt = conn.prepareStatement(
-                    "SELECT user_id, email FROM users WHERE account_number = ? FOR UPDATE")) {
+                    "SELECT user_id, email, balance FROM users WHERE account_number = ? FOR UPDATE")) {
                     receiverStmt.setString(1, toAccountNumber.trim());
                     try (ResultSet rs = receiverStmt.executeQuery()) {
                         if (rs.next()) {
                             receiverUserId = rs.getString("user_id");
                             receiverEmail = rs.getString("email");
+                            receiverBalance = rs.getDouble("balance");
                         }
                     }
                 }
@@ -107,6 +117,9 @@ public class TransactionService {
                 if (senderBalance < amount) {
                     throw new IllegalStateException("Insufficient balance.");
                 }
+
+                double senderNewBalance = senderBalance - amount;
+                double receiverNewBalance = receiverBalance + amount;
 
                 try (PreparedStatement debitStmt = conn.prepareStatement(
                     "UPDATE users SET balance = balance - ? WHERE user_id = ?")) {
@@ -150,7 +163,9 @@ public class TransactionService {
                     toAccountNumber.trim(),
                     amount,
                     channel,
-                    remarks
+                    remarks,
+                    senderNewBalance,
+                    receiverNewBalance
                 );
 
                 return transactionNo;
@@ -397,45 +412,34 @@ public class TransactionService {
     private static void sendTransferNotificationEmails(String senderEmail, String receiverEmail,
                                                        String transactionNo, String fromUserId, String toUserId,
                                                        String fromAccount, String toAccount,
-                                                       double amount, String channel, String remarks) {
+                                                       double amount, String channel, String remarks,
+                                                       double senderNewBalance, double receiverNewBalance) {
         String normalizedChannel = channel == null ? "TRANSFER" : channel.toUpperCase(Locale.ROOT);
+        String debitRemarks = "Transfer to Account " + toAccount + (remarks == null || remarks.trim().isEmpty() ? "" : (" (" + remarks.trim() + ")"));
+        String creditRemarks = "Transfer from Account " + fromAccount + (remarks == null || remarks.trim().isEmpty() ? "" : (" (" + remarks.trim() + ")"));
 
-        String senderBody = "Dear Customer,\n\n"
-            + "A debit transaction was processed from your account.\n"
-            + "Transaction No: " + transactionNo + "\n"
-            + "From User: " + fromUserId + "\n"
-            + "From Account: " + fromAccount + "\n"
-            + "To Account: " + toAccount + "\n"
-            + "Amount: " + String.format("%.2f", amount) + "\n"
-            + "Channel: " + normalizedChannel + "\n"
-            + "Remarks: " + (remarks == null ? "N/A" : remarks) + "\n\n"
-            + "Regards,\nBank";
-
-        String receiverBody = "Dear Customer,\n\n"
-            + "A credit transaction was received to your account.\n"
-            + "Transaction No: " + transactionNo + "\n"
-            + "From User: " + fromUserId + "\n"
-            + "To User: " + toUserId + "\n"
-            + "To Account: " + toAccount + "\n"
-            + "Amount: " + String.format("%.2f", amount) + "\n"
-            + "Channel: " + normalizedChannel + "\n"
-            + "Remarks: " + (remarks == null ? "N/A" : remarks) + "\n\n"
-            + "Regards,\nBank";
-
-        try {
-            if (senderEmail != null && !senderEmail.trim().isEmpty() && !"N/A".equalsIgnoreCase(senderEmail.trim())) {
-                EmailService.sendTransactionEmail(senderEmail, "Debit Transaction Alert - " + transactionNo, senderBody);
-            }
-        } catch (Exception ignored) {
-            // Skip email failures to avoid blocking core transaction.
+        if (senderEmail != null && !senderEmail.trim().isEmpty() && !"N/A".equalsIgnoreCase(senderEmail.trim())) {
+            EmailService.sendDebitAlertEmailAsync(
+                senderEmail.trim(),
+                fromUserId,
+                fromAccount,
+                amount,
+                senderNewBalance,
+                normalizedChannel,
+                debitRemarks
+            );
         }
 
-        try {
-            if (receiverEmail != null && !receiverEmail.trim().isEmpty() && !"N/A".equalsIgnoreCase(receiverEmail.trim())) {
-                EmailService.sendTransactionEmail(receiverEmail, "Credit Transaction Alert - " + transactionNo, receiverBody);
-            }
-        } catch (Exception ignored) {
-            // Skip email failures to avoid blocking core transaction.
+        if (receiverEmail != null && !receiverEmail.trim().isEmpty() && !"N/A".equalsIgnoreCase(receiverEmail.trim())) {
+            EmailService.sendCreditAlertEmailAsync(
+                receiverEmail.trim(),
+                toUserId,
+                toAccount,
+                amount,
+                receiverNewBalance,
+                normalizedChannel,
+                creditRemarks
+            );
         }
     }
 }

@@ -56,11 +56,13 @@ public class CustomerQueryService {
 
         try (Connection conn = DatabaseConnection.getConnection()) {
             String accountNumber = null;
-            try (PreparedStatement userStmt = conn.prepareStatement("SELECT account_number FROM users WHERE user_id = ?")) {
+            String userEmail = null;
+            try (PreparedStatement userStmt = conn.prepareStatement("SELECT account_number, email FROM users WHERE user_id = ?")) {
                 userStmt.setString(1, userId);
                 try (ResultSet rs = userStmt.executeQuery()) {
                     if (rs.next()) {
                         accountNumber = rs.getString("account_number");
+                        userEmail = rs.getString("email");
                     }
                 }
             }
@@ -76,6 +78,20 @@ public class CustomerQueryService {
                 insertStmt.setString(3, subject.trim());
                 insertStmt.setString(4, queryText.trim());
                 insertStmt.executeUpdate();
+            }
+
+            if (userEmail != null && !userEmail.trim().isEmpty() && !"N/A".equalsIgnoreCase(userEmail.trim())) {
+                String body = "Dear Customer,\n\n"
+                    + "Your customer support query has been submitted successfully.\n\n"
+                    + "User ID: " + userId + "\n"
+                    + "Account Number: " + accountNumber + "\n"
+                    + "Subject: " + subject.trim() + "\n"
+                    + "Query Details: " + queryText.trim() + "\n"
+                    + "Status: OPEN\n\n"
+                    + "Our support team will review your query and respond shortly.\n\n"
+                    + "Regards,\n"
+                    + "Bank Support";
+                EmailService.sendTransactionEmailAsync(userEmail.trim(), "Support Query Received - " + subject.trim(), body);
             }
         }
     }

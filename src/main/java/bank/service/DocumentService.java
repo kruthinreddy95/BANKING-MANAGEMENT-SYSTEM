@@ -87,6 +87,48 @@ public class DocumentService {
             throw new SQLException("Failed to insert document, no ID obtained.");
         }
     }
+
+    /**
+     * Store document in database from raw byte array
+     */
+    public static DocumentInfo saveDocumentBytes(String userId, String documentType, String fileName, byte[] content, String mimeType) 
+            throws SQLException {
+        if (content == null || content.length == 0) {
+            throw new IllegalArgumentException("File content cannot be empty.");
+        }
+        if (fileName == null || fileName.trim().isEmpty()) {
+            fileName = "loan_document.pdf";
+        }
+        if (mimeType == null || mimeType.trim().isEmpty()) {
+            String lower = fileName.toLowerCase();
+            if (lower.endsWith(".pdf")) mimeType = "application/pdf";
+            else if (lower.endsWith(".png")) mimeType = "image/png";
+            else if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) mimeType = "image/jpeg";
+            else mimeType = "application/octet-stream";
+        }
+        long fileSize = content.length;
+
+        try (Connection conn = DatabaseConnection.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(
+                 "INSERT INTO documents (user_id, document_type, file_name, file_content, file_mime_type, file_size) " +
+                 "VALUES (?, ?, ?, ?, ?, ?)", Statement.RETURN_GENERATED_KEYS)) {
+            stmt.setString(1, userId);
+            stmt.setString(2, documentType);
+            stmt.setString(3, fileName);
+            stmt.setBytes(4, content);
+            stmt.setString(5, mimeType);
+            stmt.setLong(6, fileSize);
+            stmt.executeUpdate();
+            try (ResultSet generatedKeys = stmt.getGeneratedKeys()) {
+                if (generatedKeys.next()) {
+                    int documentId = generatedKeys.getInt(1);
+                    logAuditAction(documentId, "UPLOAD", "SYSTEM", "Document uploaded: " + fileName);
+                    return new DocumentInfo(documentId, fileName, mimeType, fileSize, new Timestamp(System.currentTimeMillis()));
+                }
+            }
+        }
+        throw new SQLException("Failed to insert document bytes, no ID obtained.");
+    }
     
     /**
      * Retrieve document from database
@@ -264,7 +306,7 @@ public class DocumentService {
                 // Link document to account for history/search. Ignore duplicate mappings.
                 if (accountNumber != null && !accountNumber.trim().isEmpty()) {
                     try (PreparedStatement link = conn.prepareStatement(
-                            "MERGE INTO user_documents (account_number, document_id, document_status) KEY(account_number, document_id) VALUES (?, ?, 'ACTIVE')")) {
+                            "INSERT INTO user_documents (account_number, document_id, document_status) VALUES (?, ?, 'ACTIVE') ON DUPLICATE KEY UPDATE document_status = 'ACTIVE'")) {
                         link.setString(1, accountNumber);
                         link.setInt(2, documentId);
                         link.executeUpdate();

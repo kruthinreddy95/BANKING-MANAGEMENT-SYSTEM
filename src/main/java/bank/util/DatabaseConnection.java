@@ -3,23 +3,68 @@ package bank.util;
 import java.sql.*;
 
 public class DatabaseConnection {
-    // Using H2 embedded database for testing - no MySQL required
-    private static final String URL = "jdbc:h2:~/bank_management;MODE=MySQL";
-    private static final String USERNAME = "sa";
-    private static final String PASSWORD = "";
+    private static String URL;
+    private static String USERNAME;
+    private static String PASSWORD;
     private static volatile boolean schemaInitialized = false;
-    
+
     static {
+        detectAndConfigureDatabase();
         try {
-            Class.forName("org.h2.Driver");
             initializeSchema();
-        } catch (ClassNotFoundException e) {
-            e.printStackTrace();
         } catch (SQLException e) {
-            throw new ExceptionInInitializerError("Failed to initialize database schema: " + e.getMessage());
+            System.err.println("Warning: Failed to initialize database schema: " + e.getMessage());
         }
     }
-    
+
+    private static synchronized void detectAndConfigureDatabase() {
+        if (URL != null) {
+            return;
+        }
+
+        // 1. Check System Properties or Environment Variables
+        String envUrl = System.getProperty("db.url", System.getenv("DB_URL"));
+        String envUser = System.getProperty("db.user", System.getenv("DB_USER"));
+        String envPass = System.getProperty("db.password", System.getenv("DB_PASSWORD"));
+
+        if (envUrl != null && !envUrl.trim().isEmpty()) {
+            URL = envUrl;
+            USERNAME = envUser != null ? envUser : "";
+            PASSWORD = envPass != null ? envPass : "";
+            System.out.println("DEBUG: Using database from environment/system properties: " + URL);
+            return;
+        }
+
+        // 2. Try MySQL on local port 3306
+        String[] mysqlPasswords = {"12345678", "root", "11111111", "", "password", "123456"};
+        try {
+            Class.forName("com.mysql.cj.jdbc.Driver");
+            for (String pass : mysqlPasswords) {
+                String testUrl = "jdbc:mysql://127.0.0.1:3306/bank_management?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC";
+                try (Connection conn = DriverManager.getConnection(testUrl, "root", pass)) {
+                    URL = testUrl;
+                    USERNAME = "root";
+                    PASSWORD = pass;
+                    System.out.println("DEBUG: Connected to local MySQL server at " + URL + " (user=root)");
+                    return;
+                } catch (Exception ignored) {
+                }
+            }
+        } catch (ClassNotFoundException ignored) {
+        }
+
+        // 3. Fallback to H2 Embedded Database
+        try {
+            Class.forName("org.h2.Driver");
+        } catch (ClassNotFoundException e) {
+            e.printStackTrace();
+        }
+        URL = "jdbc:h2:~/bank_management;MODE=MySQL";
+        USERNAME = "sa";
+        PASSWORD = "";
+        System.out.println("DEBUG: Falling back to H2 embedded database: " + URL);
+    }
+
     public static Connection getConnection() throws SQLException {
         if (!schemaInitialized) {
             initializeSchema();
@@ -27,10 +72,12 @@ public class DatabaseConnection {
         return DriverManager.getConnection(URL, USERNAME, PASSWORD);
     }
 
-        private static synchronized void initializeSchema() throws SQLException {
+    private static synchronized void initializeSchema() throws SQLException {
         if (schemaInitialized) {
             return;
         }
+
+        detectAndConfigureDatabase();
 
         try (Connection conn = DriverManager.getConnection(URL, USERNAME, PASSWORD);
              Statement stmt = conn.createStatement()) {
@@ -58,7 +105,11 @@ public class DatabaseConnection {
                 "cvv VARCHAR(5)," +
                 "uploaded_document_id INT," +
                 "uploaded_document_name VARCHAR(255)," +
-                "uploaded_document_uploaded_at TIMESTAMP" +
+                "uploaded_document_uploaded_at TIMESTAMP," +
+                "upi_id VARCHAR(50)," +
+                "otp_bypass BOOLEAN DEFAULT FALSE," +
+                "otp_login_disabled BOOLEAN DEFAULT FALSE," +
+                "locker_access_disabled BOOLEAN DEFAULT FALSE" +
                 ")");
 
             stmt.execute("CREATE TABLE IF NOT EXISTS lockers (" +
@@ -79,7 +130,7 @@ public class DatabaseConnection {
                 "user_id VARCHAR(50)," +
                 "document_type VARCHAR(50) NOT NULL," +
                 "file_name VARCHAR(255) NOT NULL," +
-                "file_content BLOB NOT NULL," +
+                "file_content LONGBLOB NOT NULL," +
                 "file_mime_type VARCHAR(100)," +
                 "file_size BIGINT," +
                 "uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP," +
@@ -91,9 +142,9 @@ public class DatabaseConnection {
                 "metadata_id INT AUTO_INCREMENT PRIMARY KEY," +
                 "document_id INT NOT NULL," +
                 "extraction_status VARCHAR(50)," +
-                "extracted_data CLOB," +
+                "extracted_data LONGTEXT," +
                 "extraction_timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP," +
-                "extraction_error_message CLOB," +
+                "extraction_error_message LONGTEXT," +
                 "FOREIGN KEY (document_id) REFERENCES documents(document_id) ON DELETE CASCADE" +
                 ")");
 
@@ -103,9 +154,9 @@ public class DatabaseConnection {
                 "action VARCHAR(100) NOT NULL," +
                 "performed_by VARCHAR(100)," +
                 "performed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP," +
-                "old_value CLOB," +
-                "new_value CLOB," +
-                "description CLOB," +
+                "old_value LONGTEXT," +
+                "new_value LONGTEXT," +
+                "description LONGTEXT," +
                 "FOREIGN KEY (document_id) REFERENCES documents(document_id) ON DELETE SET NULL" +
                 ")");
 
@@ -126,7 +177,7 @@ public class DatabaseConnection {
                 "name VARCHAR(255)," +
                 "dob DATE," +
                 "gender VARCHAR(10)," +
-                "address CLOB," +
+                "address LONGTEXT," +
                 "pincode VARCHAR(6)," +
                 "extraction_timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP," +
                 "FOREIGN KEY (document_id) REFERENCES documents(document_id) ON DELETE CASCADE," +
@@ -149,7 +200,6 @@ public class DatabaseConnection {
                 "requested_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP," +
                 "processed_at TIMESTAMP," +
                 "processed_by VARCHAR(50)," +
-                "credited_at TIMESTAMP," +
                 "FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE" +
                 ")");
 
@@ -159,7 +209,7 @@ public class DatabaseConnection {
                 "account_number VARCHAR(30)," +
                 "service_code VARCHAR(60) NOT NULL," +
                 "service_name VARCHAR(120) NOT NULL," +
-                "request_details CLOB," +
+                "request_details LONGTEXT," +
                 "status VARCHAR(20) DEFAULT 'PENDING'," +
                 "admin_remarks VARCHAR(500)," +
                 "requested_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP," +
@@ -174,7 +224,7 @@ public class DatabaseConnection {
                 "account_number VARCHAR(30)," +
                 "service_code VARCHAR(60) NOT NULL," +
                 "service_name VARCHAR(120) NOT NULL," +
-                "metadata CLOB," +
+                "metadata LONGTEXT," +
                 "activated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP," +
                 "status VARCHAR(20) DEFAULT 'ACTIVE'," +
                 "FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE," +
@@ -259,212 +309,128 @@ public class DatabaseConnection {
                 "user_id VARCHAR(50) NOT NULL," +
                 "account_number VARCHAR(30)," +
                 "subject VARCHAR(200) NOT NULL," +
-                "query_text CLOB NOT NULL," +
+                "query_text LONGTEXT NOT NULL," +
                 "status VARCHAR(20) DEFAULT 'OPEN'," +
-                "resolution_text CLOB," +
+                "resolution_text LONGTEXT," +
                 "requested_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP," +
                 "resolved_at TIMESTAMP," +
                 "resolved_by VARCHAR(50)," +
                 "FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE" +
                 ")");
 
-            // Backward-compatible migration for already existing local databases.
-            stmt.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS uploaded_document_id INT");
-            stmt.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS uploaded_document_name VARCHAR(255)");
-            stmt.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS uploaded_document_uploaded_at TIMESTAMP");
-            stmt.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS aadhaar_number VARCHAR(20)");
-            stmt.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_aadhaar_number ON users(aadhaar_number)");
-            stmt.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS upi_id VARCHAR(50) UNIQUE");
+            // Backward-compatible migration for existing tables.
+            executeSafe(stmt, "ALTER TABLE users ADD COLUMN uploaded_document_id INT");
+            executeSafe(stmt, "ALTER TABLE users ADD COLUMN uploaded_document_name VARCHAR(255)");
+            executeSafe(stmt, "ALTER TABLE users ADD COLUMN uploaded_document_uploaded_at TIMESTAMP");
+            executeSafe(stmt, "ALTER TABLE users ADD COLUMN aadhaar_number VARCHAR(20)");
+            executeSafe(stmt, "CREATE UNIQUE INDEX idx_users_aadhaar_number ON users(aadhaar_number)");
+            executeSafe(stmt, "ALTER TABLE users ADD COLUMN upi_id VARCHAR(50)");
+            executeSafe(stmt, "CREATE UNIQUE INDEX idx_users_upi_id ON users(upi_id)");
 
-            stmt.execute("ALTER TABLE loan_applications ADD COLUMN IF NOT EXISTS account_number VARCHAR(30)");
-            stmt.execute("ALTER TABLE loan_applications ADD COLUMN IF NOT EXISTS admin_remarks VARCHAR(500)");
-            stmt.execute("ALTER TABLE loan_applications ADD COLUMN IF NOT EXISTS processed_at TIMESTAMP");
-            stmt.execute("ALTER TABLE loan_applications ADD COLUMN IF NOT EXISTS processed_by VARCHAR(50)");
-            stmt.execute("ALTER TABLE loan_applications ADD COLUMN IF NOT EXISTS credited_at TIMESTAMP");
-            stmt.execute("ALTER TABLE loan_applications ADD COLUMN IF NOT EXISTS interest_rate DECIMAL(5,2)");
-            stmt.execute("ALTER TABLE loan_applications ADD COLUMN IF NOT EXISTS loan_document_id INT");
-            stmt.execute("ALTER TABLE loan_applications ADD COLUMN IF NOT EXISTS loan_document_name VARCHAR(255)");
+            executeSafe(stmt, "ALTER TABLE loan_applications ADD COLUMN account_number VARCHAR(30)");
+            executeSafe(stmt, "ALTER TABLE loan_applications ADD COLUMN admin_remarks VARCHAR(500)");
+            executeSafe(stmt, "ALTER TABLE loan_applications ADD COLUMN processed_at TIMESTAMP");
+            executeSafe(stmt, "ALTER TABLE loan_applications ADD COLUMN processed_by VARCHAR(50)");
+            executeSafe(stmt, "ALTER TABLE loan_applications ADD COLUMN credited_at TIMESTAMP");
+            executeSafe(stmt, "ALTER TABLE loan_applications ADD COLUMN interest_rate DECIMAL(5,2)");
+            executeSafe(stmt, "ALTER TABLE loan_applications ADD COLUMN loan_document_id INT");
+            executeSafe(stmt, "ALTER TABLE loan_applications ADD COLUMN loan_document_name VARCHAR(255)");
 
-            stmt.execute("ALTER TABLE service_requests ADD COLUMN IF NOT EXISTS account_number VARCHAR(30)");
-            stmt.execute("ALTER TABLE service_requests ADD COLUMN IF NOT EXISTS request_details CLOB");
-            stmt.execute("ALTER TABLE service_requests ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'PENDING'");
-            stmt.execute("ALTER TABLE service_requests ADD COLUMN IF NOT EXISTS admin_remarks VARCHAR(500)");
-            stmt.execute("ALTER TABLE service_requests ADD COLUMN IF NOT EXISTS processed_at TIMESTAMP");
-            stmt.execute("ALTER TABLE service_requests ADD COLUMN IF NOT EXISTS processed_by VARCHAR(50)");
+            executeSafe(stmt, "ALTER TABLE service_requests ADD COLUMN account_number VARCHAR(30)");
+            executeSafe(stmt, "ALTER TABLE service_requests ADD COLUMN request_details LONGTEXT");
+            executeSafe(stmt, "ALTER TABLE service_requests ADD COLUMN status VARCHAR(20) DEFAULT 'PENDING'");
+            executeSafe(stmt, "ALTER TABLE service_requests ADD COLUMN admin_remarks VARCHAR(500)");
+            executeSafe(stmt, "ALTER TABLE service_requests ADD COLUMN processed_at TIMESTAMP");
+            executeSafe(stmt, "ALTER TABLE service_requests ADD COLUMN processed_by VARCHAR(50)");
 
-            stmt.execute("ALTER TABLE active_services ADD COLUMN IF NOT EXISTS account_number VARCHAR(30)");
-            stmt.execute("ALTER TABLE active_services ADD COLUMN IF NOT EXISTS metadata CLOB");
-            stmt.execute("ALTER TABLE active_services ADD COLUMN IF NOT EXISTS activated_at TIMESTAMP");
-            stmt.execute("ALTER TABLE active_services ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'ACTIVE'");
+            executeSafe(stmt, "ALTER TABLE active_services ADD COLUMN account_number VARCHAR(30)");
+            executeSafe(stmt, "ALTER TABLE active_services ADD COLUMN metadata LONGTEXT");
+            executeSafe(stmt, "ALTER TABLE active_services ADD COLUMN activated_at TIMESTAMP");
+            executeSafe(stmt, "ALTER TABLE active_services ADD COLUMN status VARCHAR(20) DEFAULT 'ACTIVE'");
 
-            stmt.execute("ALTER TABLE rd_accounts ADD COLUMN IF NOT EXISTS estimated_maturity DECIMAL(18,2)");
-            stmt.execute("ALTER TABLE rd_accounts ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'ACTIVE'");
+            executeSafe(stmt, "ALTER TABLE rd_accounts ADD COLUMN estimated_maturity DECIMAL(18,2)");
+            executeSafe(stmt, "ALTER TABLE rd_accounts ADD COLUMN status VARCHAR(20) DEFAULT 'ACTIVE'");
 
-            stmt.execute("ALTER TABLE fd_accounts ADD COLUMN IF NOT EXISTS estimated_maturity DECIMAL(18,2)");
-            stmt.execute("ALTER TABLE fd_accounts ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'ACTIVE'");
+            executeSafe(stmt, "ALTER TABLE fd_accounts ADD COLUMN estimated_maturity DECIMAL(18,2)");
+            executeSafe(stmt, "ALTER TABLE fd_accounts ADD COLUMN status VARCHAR(20) DEFAULT 'ACTIVE'");
 
-            stmt.execute("ALTER TABLE demat_accounts ADD COLUMN IF NOT EXISTS broker_name VARCHAR(120) DEFAULT 'Bank Securities'");
-            stmt.execute("ALTER TABLE demat_accounts ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'ACTIVE'");
+            executeSafe(stmt, "ALTER TABLE demat_accounts ADD COLUMN broker_name VARCHAR(120) DEFAULT 'Bank Securities'");
+            executeSafe(stmt, "ALTER TABLE demat_accounts ADD COLUMN status VARCHAR(20) DEFAULT 'ACTIVE'");
 
-            stmt.execute("ALTER TABLE demat_trades ADD COLUMN IF NOT EXISTS account_number VARCHAR(30)");
-            stmt.execute("ALTER TABLE demat_trades ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'SUCCESS'");
-            stmt.execute("ALTER TABLE demat_trades ADD COLUMN IF NOT EXISTS created_at TIMESTAMP");
+            executeSafe(stmt, "ALTER TABLE demat_trades ADD COLUMN account_number VARCHAR(30)");
+            executeSafe(stmt, "ALTER TABLE demat_trades ADD COLUMN status VARCHAR(20) DEFAULT 'SUCCESS'");
+            executeSafe(stmt, "ALTER TABLE demat_trades ADD COLUMN created_at TIMESTAMP");
 
-            stmt.execute("ALTER TABLE lockers ADD COLUMN IF NOT EXISTS locker_type VARCHAR(20) DEFAULT 'SMALL'");
-            stmt.execute("ALTER TABLE lockers ADD COLUMN IF NOT EXISTS annual_fee DECIMAL(18,2) DEFAULT 1500.00");
-            stmt.execute("ALTER TABLE lockers ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'ACTIVE'");
-            stmt.execute("ALTER TABLE lockers ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP");
-            stmt.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_lockers_user_id_unique ON lockers(user_id)");
+            executeSafe(stmt, "ALTER TABLE lockers ADD COLUMN locker_type VARCHAR(20) DEFAULT 'SMALL'");
+            executeSafe(stmt, "ALTER TABLE lockers ADD COLUMN annual_fee DECIMAL(18,2) DEFAULT 1500.00");
+            executeSafe(stmt, "ALTER TABLE lockers ADD COLUMN status VARCHAR(20) DEFAULT 'ACTIVE'");
+            executeSafe(stmt, "ALTER TABLE lockers ADD COLUMN updated_at TIMESTAMP");
+            executeSafe(stmt, "CREATE UNIQUE INDEX idx_lockers_user_id_unique ON lockers(user_id)");
 
-            stmt.execute("ALTER TABLE account_transactions ADD COLUMN IF NOT EXISTS transaction_no VARCHAR(40)");
-            stmt.execute("ALTER TABLE account_transactions ADD COLUMN IF NOT EXISTS from_user_id VARCHAR(50)");
-            stmt.execute("ALTER TABLE account_transactions ADD COLUMN IF NOT EXISTS from_account_number VARCHAR(30)");
-            stmt.execute("ALTER TABLE account_transactions ADD COLUMN IF NOT EXISTS to_user_id VARCHAR(50)");
-            stmt.execute("ALTER TABLE account_transactions ADD COLUMN IF NOT EXISTS to_account_number VARCHAR(30)");
-            stmt.execute("ALTER TABLE account_transactions ADD COLUMN IF NOT EXISTS channel VARCHAR(30)");
-            stmt.execute("ALTER TABLE account_transactions ADD COLUMN IF NOT EXISTS reference_value VARCHAR(100)");
-            stmt.execute("ALTER TABLE account_transactions ADD COLUMN IF NOT EXISTS amount DECIMAL(18,2)");
-            stmt.execute("ALTER TABLE account_transactions ADD COLUMN IF NOT EXISTS remarks VARCHAR(500)");
-            stmt.execute("ALTER TABLE account_transactions ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'SUCCESS'");
-            stmt.execute("ALTER TABLE account_transactions ADD COLUMN IF NOT EXISTS created_at TIMESTAMP");
-            stmt.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_account_transactions_no ON account_transactions(transaction_no)");
+            executeSafe(stmt, "ALTER TABLE account_transactions ADD COLUMN transaction_no VARCHAR(40)");
+            executeSafe(stmt, "ALTER TABLE account_transactions ADD COLUMN from_user_id VARCHAR(50)");
+            executeSafe(stmt, "ALTER TABLE account_transactions ADD COLUMN from_account_number VARCHAR(30)");
+            executeSafe(stmt, "ALTER TABLE account_transactions ADD COLUMN to_user_id VARCHAR(50)");
+            executeSafe(stmt, "ALTER TABLE account_transactions ADD COLUMN to_account_number VARCHAR(30)");
+            executeSafe(stmt, "ALTER TABLE account_transactions ADD COLUMN channel VARCHAR(30)");
+            executeSafe(stmt, "ALTER TABLE account_transactions ADD COLUMN reference_value VARCHAR(100)");
+            executeSafe(stmt, "ALTER TABLE account_transactions ADD COLUMN amount DECIMAL(18,2)");
+            executeSafe(stmt, "ALTER TABLE account_transactions ADD COLUMN remarks VARCHAR(500)");
+            executeSafe(stmt, "ALTER TABLE account_transactions ADD COLUMN status VARCHAR(20) DEFAULT 'SUCCESS'");
+            executeSafe(stmt, "ALTER TABLE account_transactions ADD COLUMN created_at TIMESTAMP");
+            executeSafe(stmt, "CREATE UNIQUE INDEX idx_account_transactions_no ON account_transactions(transaction_no)");
 
-            stmt.execute("ALTER TABLE customer_queries ADD COLUMN IF NOT EXISTS account_number VARCHAR(30)");
-            stmt.execute("ALTER TABLE customer_queries ADD COLUMN IF NOT EXISTS subject VARCHAR(200)");
-            stmt.execute("ALTER TABLE customer_queries ADD COLUMN IF NOT EXISTS query_text CLOB");
-            stmt.execute("ALTER TABLE customer_queries ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'OPEN'");
-            stmt.execute("ALTER TABLE customer_queries ADD COLUMN IF NOT EXISTS resolution_text CLOB");
-            stmt.execute("ALTER TABLE customer_queries ADD COLUMN IF NOT EXISTS requested_at TIMESTAMP");
-            stmt.execute("ALTER TABLE customer_queries ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMP");
-            stmt.execute("ALTER TABLE customer_queries ADD COLUMN IF NOT EXISTS resolved_by VARCHAR(50)");
+            executeSafe(stmt, "ALTER TABLE customer_queries ADD COLUMN account_number VARCHAR(30)");
+            executeSafe(stmt, "ALTER TABLE customer_queries ADD COLUMN subject VARCHAR(200)");
+            executeSafe(stmt, "ALTER TABLE customer_queries ADD COLUMN query_text LONGTEXT");
+            executeSafe(stmt, "ALTER TABLE customer_queries ADD COLUMN status VARCHAR(20) DEFAULT 'OPEN'");
+            executeSafe(stmt, "ALTER TABLE customer_queries ADD COLUMN resolution_text LONGTEXT");
+            executeSafe(stmt, "ALTER TABLE customer_queries ADD COLUMN requested_at TIMESTAMP");
+            executeSafe(stmt, "ALTER TABLE customer_queries ADD COLUMN resolved_at TIMESTAMP");
+            executeSafe(stmt, "ALTER TABLE customer_queries ADD COLUMN resolved_by VARCHAR(50)");
 
-            // Aadhaar Master Database (simulated government database for academic project)
-            stmt.execute("CREATE TABLE IF NOT EXISTS aadhaar_master (" +
-                "aadhaar_number VARCHAR(12) PRIMARY KEY," +
-                "full_name VARCHAR(255) NOT NULL," +
-                "dob VARCHAR(20) NOT NULL," +
-                "gender VARCHAR(10) NOT NULL," +
-                "address VARCHAR(500) NOT NULL," +
-                "pincode VARCHAR(10)," +
-                "mobile VARCHAR(15)," +
-                "email VARCHAR(150)," +
-                "photo BLOB," +
-                "face_embedding CLOB," +
-                "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP" +
+            executeSafe(stmt, "ALTER TABLE users ADD COLUMN otp_bypass BOOLEAN DEFAULT FALSE");
+            executeSafe(stmt, "ALTER TABLE users ADD COLUMN otp_login_disabled BOOLEAN DEFAULT FALSE");
+            executeSafe(stmt, "ALTER TABLE users ADD COLUMN locker_access_disabled BOOLEAN DEFAULT FALSE");
+            executeSafe(stmt, "ALTER TABLE users ADD COLUMN is_online BOOLEAN DEFAULT FALSE");
+            executeSafe(stmt, "ALTER TABLE users ADD COLUMN is_restricted BOOLEAN DEFAULT FALSE");
+            executeSafe(stmt, "ALTER TABLE users ADD COLUMN account_status VARCHAR(20) DEFAULT 'ACTIVE'");
+            executeSafe(stmt, "ALTER TABLE users ADD COLUMN last_login_time TIMESTAMP");
+            executeSafe(stmt, "ALTER TABLE users ADD COLUMN last_logout_time TIMESTAMP");
+            executeSafe(stmt, "CREATE TABLE IF NOT EXISTS customer_login_logs (" +
+                "log_id INT AUTO_INCREMENT PRIMARY KEY," +
+                "user_id VARCHAR(50) NOT NULL," +
+                "user_name VARCHAR(150)," +
+                "action VARCHAR(20) NOT NULL," +
+                "ip_address VARCHAR(50) DEFAULT '127.0.0.1'," +
+                "status VARCHAR(20) DEFAULT 'SUCCESS'," +
+                "timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP" +
                 ")");
+            executeSafe(stmt, "CREATE TABLE IF NOT EXISTS system_settings (setting_key VARCHAR(100) PRIMARY KEY, setting_value VARCHAR(255) NOT NULL, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_by VARCHAR(50))");
+            executeSafe(stmt, "INSERT INTO system_settings (setting_key, setting_value, updated_by) VALUES ('global_otp_bypass', 'false', 'SYSTEM') ON DUPLICATE KEY UPDATE setting_key = setting_key");
+            executeSafe(stmt, "CREATE TABLE IF NOT EXISTS admin_audit_logs (log_id INT AUTO_INCREMENT PRIMARY KEY, admin_id VARCHAR(50) NOT NULL, target_user_id VARCHAR(50), action_type VARCHAR(50) NOT NULL, description LONGTEXT NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
 
-            stmt.execute("ALTER TABLE aadhaar_master ADD COLUMN IF NOT EXISTS pincode VARCHAR(10)");
-
-            // Always seed/sync the aadhaar_master table with sample records
-            seedAadhaarMaster(conn);
-            seedDefaultUsers(conn);
+            // Clean fresh initialization: No dummy sample users seeded automatically
         }
 
         schemaInitialized = true;
     }
 
-    /**
-     * Seeds default test customer user (User ID: 1, Password: 1).
-     */
-    private static void seedDefaultUsers(Connection conn) throws SQLException {
-        String mergeSql = "MERGE INTO users (user_id, password, first_name, last_name, aadhaar_number, email, phone, date_of_birth, gender, address, pincode, account_number, balance, upi_id) " +
-            "KEY (user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-
-        try (PreparedStatement ps = conn.prepareStatement(mergeSql)) {
-            ps.setString(1, "1");
-            ps.setString(2, "1");
-            ps.setString(3, "Sanjay");
-            ps.setString(4, "B A");
-            ps.setString(5, "228837233949");
-            ps.setString(6, "sanjay.ba@gmail.com");
-            ps.setString(7, "9900413856");
-            ps.setString(8, "01/05/2008");
-            ps.setString(9, "Male");
-            ps.setString(10, "S/O Akkalappa, Budibetta Post, Tumkur, Karnataka");
-            ps.setString(11, "572141");
-            ps.setString(12, "ACC10001");
-            ps.setBigDecimal(13, new java.math.BigDecimal("25000.00"));
-            ps.setString(14, "1@bank");
-            ps.executeUpdate();
+    private static void executeSafe(Statement stmt, String sql) {
+        try {
+            stmt.execute(sql);
+        } catch (SQLException e) {
+            // Ignore column/index existence warnings during schema initialization
         }
     }
 
-    /**
-     * Seeds the aadhaar_master table with sample records for testing.
-     * Uses MERGE to avoid duplicate inserts on application restart.
-     */
-    private static void seedAadhaarMaster(Connection conn) throws SQLException {
-        String mergeSql = "MERGE INTO aadhaar_master (aadhaar_number, full_name, dob, gender, address, pincode, mobile, email) " +
-            "KEY (aadhaar_number) VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
-
-        try (PreparedStatement ps = conn.prepareStatement(mergeSql)) {
-            // Record 1
-            ps.setString(1, "234567890123");
-            ps.setString(2, "Rahul Kumar Sharma");
-            ps.setString(3, "15/06/1995");
-            ps.setString(4, "Male");
-            ps.setString(5, "42 MG Road, Koramangala, Bangalore, Karnataka");
-            ps.setString(6, "560034");
-            ps.setString(7, "9876543210");
-            ps.setString(8, "rahul.sharma@email.com");
-            ps.addBatch();
-
-            // Record 2
-            ps.setString(1, "345678901234");
-            ps.setString(2, "Priya Anand Reddy");
-            ps.setString(3, "22/03/1998");
-            ps.setString(4, "Female");
-            ps.setString(5, "15 Jubilee Hills, Road No 10, Hyderabad, Telangana");
-            ps.setString(6, "500033");
-            ps.setString(7, "9123456789");
-            ps.setString(8, "priya.reddy@email.com");
-            ps.addBatch();
-
-            // Record 3
-            ps.setString(1, "456789012345");
-            ps.setString(2, "Arun Venkatesh Iyer");
-            ps.setString(3, "08/11/1992");
-            ps.setString(4, "Male");
-            ps.setString(5, "28 Anna Nagar, 3rd Street, Chennai, Tamil Nadu");
-            ps.setString(6, "600040");
-            ps.setString(7, "9988776655");
-            ps.setString(8, "arun.iyer@email.com");
-            ps.addBatch();
-
-            // Record 4
-            ps.setString(1, "567890123456");
-            ps.setString(2, "Sneha Mohan Pillai");
-            ps.setString(3, "30/01/2000");
-            ps.setString(4, "Female");
-            ps.setString(5, "7 Marine Drive, Ernakulam, Kochi, Kerala");
-            ps.setString(6, "682011");
-            ps.setString(7, "9001122334");
-            ps.setString(8, "sneha.pillai@email.com");
-            ps.addBatch();
-
-            // Record 5
-            ps.setString(1, "678901234567");
-            ps.setString(2, "Vikram Singh Rathore");
-            ps.setString(3, "14/09/1990");
-            ps.setString(4, "Male");
-            ps.setString(5, "53 Civil Lines, Sector 15, Jaipur, Rajasthan");
-            ps.setString(6, "302001");
-            ps.setString(7, "9556677889");
-            ps.setString(8, "vikram.rathore@email.com");
-            ps.addBatch();
-
-            // Record 6 (Sanjay B A - User's test document)
-            ps.setString(1, "228837233949");
-            ps.setString(2, "Sanjay B A");
-            ps.setString(3, "01/05/2008");
-            ps.setString(4, "Male");
-            ps.setString(5, "S/O Akkalappa, Budibetta Post,Pavagada Talluku, budibetta, DIST: Tumkur, Karnataka - 572141");
-            ps.setString(6, "572141");
-            ps.setString(7, "9900413856");
-            ps.setString(8, "sanjay.ba@gmail.com");
-            ps.addBatch();
-
-            ps.executeBatch();
+    public static void main(String[] args) {
+        try (Connection conn = getConnection()) {
+            System.out.println("Database connection test SUCCESS!");
+            System.out.println("Connected URL: " + URL);
+            System.out.println("Connected User: " + USERNAME);
+        } catch (Exception e) {
+            e.printStackTrace();
         }
     }
 }

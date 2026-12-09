@@ -1,0 +1,114 @@
+{
+  "name": "SOUND Design System",
+  "version": "2.0.0",
+  "brand": {
+    "name": "SOUND",
+    "descriptor": "Personal Banking",
+    "tagline": "Banking that works for you."
+  },
+  "colors": {
+    "neutral": {
+      "bg": "#F7F7F5",
+      "bgAlt": "#FFFFFF",
+      "surface": "#FFFFFF",
+      "surfaceSub": "#F4F4F2",
+      "border": "#E8E8E4",
+      "borderFocus": "#111110",
+      "borderLight": "#EEEEEC",
+      "overlay": "rgba(0,0,0,0.48)"
+    },
+    "text": {
+      "primary": "#111110",
+      "secondary": "#6B6B6B",
+      "muted": "#9B9B9B",
+      "inverse": "#FFFFFF",
+      "link": "#111110"
+    },
+    "brand": {
+      "primary": "#111110",
+      "light": "#F0F0EE",
+      "dark": "#0A0A09"
+    },
+    "accent": {
+      "primary": "#1D6EF5",
+      "hover": "#1559CC",
+      "subtle": "#EEF3FE",
+      "text": "#FFFFFF"
+    },
+    "semantic": {
+      "success": "#1B7F4B",
+      "successBg": "#EDFAF3",
+      "successBorder": "#B3E6CC",
+      "warning": "#92600A",
+      "warningBg": "#FEF7EC",
+      "warningBorder": "#F8D99A",
+      "error": "#C0392B",
+      "errorBg": "#FEF0EE",
+      "errorBorder": "#F5C2BB",
+      "info": "#1559CC",
+      "infoBg": "#EEF3FE",
+      "infoBorder": "rgba(29,110,245,0.2)"
+    }
+  },
+  "typography": {
+    "fontFamily": "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+    "fontMono": "'IBM Plex Mono', 'SF Mono', Menlo, Consolas, monospace",
+    "scale": {
+      "xs": 11,
+      "sm": 12,
+      "base": 14,
+      "md": 15,
+      "lg": 17,
+      "xl": 20,
+      "2xl": 24,
+      "3xl": 30,
+      "4xl": 38
+    },
+    "weights": {
+      "regular": "400",
+      "medium": "500",
+      "semibold": "600",
+      "bold": "700"
+    }
+  },
+  "spacing": {
+    "1": 4,
+    "2": 8,
+    "3": 12,
+    "4": 16,
+    "5": 20,
+    "6": 24,
+    "7": 28,
+    "8": 32,
+    "10": 40,
+    "12": 48,
+    "16": 64
+  },
+  "radii": {
+    "xs": 2,
+    "sm": 4,
+    "md": 8,
+    "lg": 12,
+    "xl": 16,
+    "2xl": 20,
+    "full": 9999
+  },
+  "shadows": {
+    "xs": "0 1px 2px rgba(0,0,0,0.05)",
+    "sm": "0 1px 4px rgba(0,0,0,0.07), 0 0 0 1px rgba(0,0,0,0.04)",
+    "md": "0 4px 12px rgba(0,0,0,0.08), 0 0 0 1px rgba(0,0,0,0.04)",
+    "lg": "0 8px 24px rgba(0,0,0,0.10), 0 0 0 1px rgba(0,0,0,0.05)"
+  },
+  "terminology": {
+    "platformName": "SOUND Banking",
+    "transferMoney": "Transfer Money",
+    "availableBalance": "Available Balance",
+    "recentTransactions": "Recent Transactions",
+    "moneyIn": "Money In",
+    "moneyOut": "Money Out",
+    "securityStatus": "Secured & Regulated",
+    "identityVerification": "Identity Verification",
+    "faceVerification": "AI Face Verification",
+    "accountNumber": "Account Number"
+  }
+}

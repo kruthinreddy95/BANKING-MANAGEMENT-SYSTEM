@@ -17,6 +17,7 @@ import java.sql.SQLException;
 public class SaveMenuFrame extends JFrame {
     private final String userId;
     private final JFrame previousFrame;
+    private JPanel rootPanel;
 
     public SaveMenuFrame(String userId) {
         this(userId, null);
@@ -39,73 +40,87 @@ public class SaveMenuFrame extends JFrame {
             });
         }
 
+        rootPanel = buildRootPanel();
+        add(rootPanel);
+    }
+
+    public JPanel getRootPanel() {
+        return rootPanel;
+    }
+
+    private JPanel buildRootPanel() {
         JPanel root = new JPanel(new BorderLayout(16, 16));
         root.setBorder(BorderFactory.createEmptyBorder(16, 16, 16, 16));
-        root.setBackground(new Color(247, 245, 252));
+        root.setBackground(Theme.COLOR_BG);
 
         JPanel header = new JPanel(new BorderLayout(10, 10));
         header.setOpaque(false);
-        JLabel heading = new JLabel("Deposits and Banking Services");
-        heading.setFont(new Font("SansSerif", Font.BOLD, 24));
-        JLabel subtitle = new JLabel("Create FD/RD, view account details, or open the full services catalog.");
-        subtitle.setFont(new Font("SansSerif", Font.PLAIN, 13));
-        subtitle.setForeground(new Color(95, 95, 115));
+        JLabel heading = new JLabel("Deposits & Banking Services");
+        heading.setFont(Theme.FONT_TITLE);
+        heading.setForeground(Theme.COLOR_TEXT_PRIMARY);
+
+        JLabel subtitle = new JLabel("Manage Fixed Deposits, RDs, safety lockers, and account holdings.");
+        subtitle.setFont(Theme.FONT_BODY);
+        subtitle.setForeground(Theme.COLOR_TEXT_SECONDARY);
+
         JPanel titleBlock = new JPanel(new GridLayout(0, 1, 0, 4));
         titleBlock.setOpaque(false);
         titleBlock.add(heading);
         titleBlock.add(subtitle);
         header.add(titleBlock, BorderLayout.WEST);
 
-        JButton backButton = new JButton("Back");
-        backButton.addActionListener(e -> {
-            if (SaveMenuFrame.this.previousFrame != null) {
-                SaveMenuFrame.this.previousFrame.setVisible(true);
-            }
-            dispose();
-        });
-        JPanel backPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
-        backPanel.setOpaque(false);
-        backPanel.add(backButton);
-        header.add(backPanel, BorderLayout.EAST);
+        if (previousFrame != null) {
+            JButton backButton = new JButton("Back");
+            styleSecondaryButton(backButton);
+            backButton.addActionListener(e -> {
+                previousFrame.setVisible(true);
+                dispose();
+            });
+            JPanel backPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+            backPanel.setOpaque(false);
+            backPanel.add(backButton);
+            header.add(backPanel, BorderLayout.EAST);
+        }
 
         JPanel cards = new JPanel(new GridLayout(0, 3, 14, 14));
         cards.setOpaque(false);
         cards.add(createActionCard("Fixed Deposit", "Open a lump-sum deposit with tenure-based maturity.", "Open FD", e -> openFixedDeposit()));
         cards.add(createActionCard("Recurring Deposit", "Save every month and lock in a planned maturity value.", "Open RD", e -> openRecurringDeposit()));
-        cards.add(createActionCard("Digital Services", "Browse FD, UPI activation, demat, insurance, and more.", "Open Services", e -> openDigitalServices()));
+        cards.add(createActionCard("Digital Catalog", "Browse FD, UPI activation, demat, insurance, and more.", "Open Catalog", e -> openDigitalServices()));
         cards.add(createActionCard("Account Details", "View account number, balance, and card information.", "View Details", e -> showAccountDetails()));
-        cards.add(createActionCard("Open Locker", "Pick SMALL/MEDIUM/LARGE locker plan with displayed annual charges.", "Open Locker", e -> openLockerDialog()));
-        cards.add(createActionCard("Manage Locker", "Upgrade or downgrade locker plan. Only one locker per account.", "Manage Locker", e -> manageLockerDialog()));
-        cards.add(createActionCard("My Holdings", "View active FD/RD, lockers, and demat account in one place.", "View Holdings", e -> showHoldingsSummary()));
+        cards.add(createActionCard("Open Locker", "Pick SMALL/MEDIUM/LARGE locker plan with annual charges.", "Open Locker", e -> openLockerDialog()));
+        cards.add(createActionCard("Manage Locker", "Upgrade or downgrade locker plan. One locker per user.", "Manage Locker", e -> manageLockerDialog()));
+        cards.add(createActionCard("My Holdings", "View active FD/RD, lockers, and demat accounts in one place.", "View Holdings", e -> showHoldingsSummary()));
 
         JPanel footer = new JPanel(new FlowLayout(FlowLayout.LEFT));
         footer.setOpaque(false);
-        JButton refreshButton = new JButton("Refresh");
+        JButton refreshButton = new JButton("Refresh Status");
+        styleSecondaryButton(refreshButton);
         refreshButton.addActionListener(e -> JOptionPane.showMessageDialog(this, "The deposit and service cards are ready.", "Status", JOptionPane.INFORMATION_MESSAGE));
         footer.add(refreshButton);
 
         root.add(header, BorderLayout.NORTH);
         root.add(cards, BorderLayout.CENTER);
         root.add(footer, BorderLayout.SOUTH);
-        add(root);
+        return root;
     }
 
     private JPanel createActionCard(String title, String subtitle, String actionText, java.awt.event.ActionListener listener) {
         JPanel card = new JPanel(new BorderLayout(10, 10));
         card.setBorder(BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(new Color(222, 214, 236), 1, true),
-            BorderFactory.createEmptyBorder(16, 16, 16, 16)
+            BorderFactory.createLineBorder(Theme.COLOR_BORDER, 1),
+            BorderFactory.createEmptyBorder(18, 18, 18, 18)
         ));
-        card.setBackground(Color.WHITE);
+        card.setBackground(Theme.COLOR_SURFACE);
 
         JLabel titleLabel = new JLabel(title);
-        titleLabel.setFont(new Font("SansSerif", Font.BOLD, 16));
+        titleLabel.setFont(Theme.FONT_HEADING);
+        titleLabel.setForeground(Theme.COLOR_TEXT_PRIMARY);
 
-        JLabel subtitleLabel = new JLabel("<html><body style='width: 220px;'>" + subtitle + "</body></html>");
-        subtitleLabel.setFont(new Font("SansSerif", Font.PLAIN, 13));
-        subtitleLabel.setForeground(new Color(92, 92, 110));
+        JLabel subtitleLabel = new JLabel("<html><body style='width: 220px; color: #6B6B6B; font-size: 11px;'>" + subtitle + "</body></html>");
 
         JButton actionButton = new JButton(actionText);
+        stylePrimaryButton(actionButton);
         actionButton.addActionListener(listener);
 
         card.add(titleLabel, BorderLayout.NORTH);
@@ -118,7 +133,7 @@ public class SaveMenuFrame extends JFrame {
         JTextField amountField = new JTextField();
         JTextField tenureField = new JTextField();
         Object[] message = {
-            "Deposit Amount:", amountField,
+            "Deposit Amount (₹):", amountField,
             "Tenure (months):", tenureField
         };
 
@@ -131,11 +146,28 @@ public class SaveMenuFrame extends JFrame {
         submitServiceRequest("FD_ACCOUNT", details, "FD service activated successfully. Email notification sent.");
     }
 
+    public void openRecurringDepositWithParams(double initialMonthly, int initialTenure) {
+        JTextField monthlyAmountField = new JTextField(String.format(java.util.Locale.ROOT, "%.0f", initialMonthly));
+        JTextField tenureField = new JTextField(String.valueOf(initialTenure));
+        Object[] message = {
+            "Monthly Amount (₹):", monthlyAmountField,
+            "Tenure (months):", tenureField
+        };
+
+        int confirm = JOptionPane.showConfirmDialog(this, message, "Open Personalized Recurring Deposit (RD)", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (confirm != JOptionPane.OK_OPTION) {
+            return;
+        }
+
+        String details = "monthlyDeposit=" + monthlyAmountField.getText().trim() + ";tenureMonths=" + tenureField.getText().trim() + ";source=PersonalizedServices";
+        submitServiceRequest("RD_ACCOUNT", details, "Recurring Deposit activated successfully! Your monthly savings plan is now active.");
+    }
+
     private void openRecurringDeposit() {
         JTextField monthlyAmountField = new JTextField();
         JTextField tenureField = new JTextField();
         Object[] message = {
-            "Monthly Amount:", monthlyAmountField,
+            "Monthly Amount (₹):", monthlyAmountField,
             "Tenure (months):", tenureField
         };
 
@@ -247,7 +279,7 @@ public class SaveMenuFrame extends JFrame {
             JComboBox<String> lockerTypeBox = new JComboBox<>(new String[] {"SMALL", "MEDIUM", "LARGE"});
             lockerTypeBox.setSelectedItem(locker.lockerType);
 
-            JLabel currentLabel = new JLabel(String.format("Current: %s (Rs %.2f/year)", locker.lockerType, locker.annualFee));
+            JLabel currentLabel = new JLabel(String.format("Current: %s (₹%.2f/year)", locker.lockerType, locker.annualFee));
             JLabel newChargeLabel = new JLabel();
             JLabel diffLabel = new JLabel();
 
@@ -269,7 +301,7 @@ public class SaveMenuFrame extends JFrame {
 
             LockerInfo updated = LockerService.changeLockerType(userId, String.valueOf(lockerTypeBox.getSelectedItem()));
             JOptionPane.showMessageDialog(this,
-                String.format("Locker plan updated successfully.\nNew Type: %s\nAnnual Charge: Rs %.2f", updated.lockerType, updated.annualFee),
+                String.format("Locker plan updated successfully.\nNew Type: %s\nAnnual Charge: ₹%.2f", updated.lockerType, updated.annualFee),
                 "Locker Updated",
                 JOptionPane.INFORMATION_MESSAGE);
         } catch (IllegalStateException | IllegalArgumentException ex) {
@@ -281,17 +313,17 @@ public class SaveMenuFrame extends JFrame {
 
     private void updateLockerChargeLabel(JLabel chargeLabel, String lockerType) {
         double charge = BankingServicePortalService.getLockerAnnualFee(lockerType);
-        chargeLabel.setText(String.format("Annual charge: Rs %.2f", charge));
+        chargeLabel.setText(String.format("Annual charge: ₹%.2f", charge));
     }
 
     private void updateLockerManagementLabels(JLabel newChargeLabel, JLabel diffLabel, double currentCharge, String lockerType) {
         double newCharge = BankingServicePortalService.getLockerAnnualFee(lockerType);
         double difference = newCharge - currentCharge;
-        newChargeLabel.setText(String.format("New annual charge: Rs %.2f", newCharge));
+        newChargeLabel.setText(String.format("New annual charge: ₹%.2f", newCharge));
         if (difference > 0) {
-            diffLabel.setText(String.format("Additional debit now: Rs %.2f", difference));
+            diffLabel.setText(String.format("Additional debit now: ₹%.2f", difference));
         } else if (difference < 0) {
-            diffLabel.setText(String.format("Credit back now: Rs %.2f", Math.abs(difference)));
+            diffLabel.setText(String.format("Credit back now: ₹%.2f", Math.abs(difference)));
         } else {
             diffLabel.setText("No charge difference.");
         }
@@ -315,7 +347,10 @@ public class SaveMenuFrame extends JFrame {
             area.setLineWrap(true);
             area.setWrapStyleWord(true);
             area.setCaretPosition(0);
-            area.setFont(new Font("SansSerif", Font.PLAIN, 13));
+            area.setFont(Theme.FONT_BODY);
+            area.setBackground(Theme.COLOR_SURFACE);
+            area.setForeground(Theme.COLOR_TEXT_PRIMARY);
+
             JScrollPane scrollPane = new JScrollPane(area);
             scrollPane.setPreferredSize(new Dimension(640, 420));
 
@@ -334,7 +369,7 @@ public class SaveMenuFrame extends JFrame {
                     summary.append("FD Accounts\n");
                     do {
                         summary.append(String.format(
-                            "- Amount: Rs %.2f | Tenure: %d months | Rate: %.2f%% | Estimated Maturity: Rs %.2f | Opened: %s%n",
+                            "- Amount: ₹%.2f | Tenure: %d months | Rate: %.2f%% | Estimated Maturity: ₹%.2f | Opened: %s%n",
                             rs.getDouble("deposit_amount"),
                             rs.getInt("tenure_months"),
                             rs.getDouble("interest_rate"),
@@ -357,7 +392,7 @@ public class SaveMenuFrame extends JFrame {
                     summary.append("RD Accounts\n");
                     do {
                         summary.append(String.format(
-                            "- Monthly: Rs %.2f | Tenure: %d months | Rate: %.2f%% | Estimated Maturity: Rs %.2f | Opened: %s%n",
+                            "- Monthly: ₹%.2f | Tenure: %d months | Rate: %.2f%% | Estimated Maturity: ₹%.2f | Opened: %s%n",
                             rs.getDouble("monthly_deposit"),
                             rs.getInt("tenure_months"),
                             rs.getDouble("interest_rate"),
@@ -381,7 +416,7 @@ public class SaveMenuFrame extends JFrame {
                     do {
                         summary.append("- Locker No: ").append(rs.getString("locker_number"))
                             .append(" | Type: ").append(rs.getString("locker_type"))
-                            .append(" | Annual Fee: Rs ").append(String.format("%.2f", rs.getDouble("annual_fee")))
+                            .append(" | Annual Fee: ₹ ").append(String.format("%.2f", rs.getDouble("annual_fee")))
                             .append(" | Status: ").append(rs.getString("status"))
                             .append(" | Allocated: ").append(rs.getTimestamp("created_at")).append("\n");
                     } while (rs.next());
@@ -408,5 +443,13 @@ public class SaveMenuFrame extends JFrame {
                 }
             }
         }
+    }
+
+    private void stylePrimaryButton(JButton btn) {
+        Theme.stylePrimaryButton(btn);
+    }
+
+    private void styleSecondaryButton(JButton btn) {
+        Theme.styleSecondaryButton(btn);
     }
 }

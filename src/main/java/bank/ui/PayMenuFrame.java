@@ -17,6 +17,7 @@ public class PayMenuFrame extends JFrame {
     private final JFrame previousFrame;
     private DefaultTableModel historyTableModel;
     private final String senderUpiId;
+    private JPanel rootPanel;
 
     public PayMenuFrame(String userId) {
         this(userId, null);
@@ -41,16 +42,24 @@ public class PayMenuFrame extends JFrame {
             });
         }
 
+        rootPanel = buildRootPanel();
+        add(rootPanel);
+        loadHistory();
+    }
+
+    public JPanel getRootPanel() {
+        return rootPanel;
+    }
+
+    private JPanel buildRootPanel() {
         JPanel root = new JPanel(new BorderLayout(16, 16));
         root.setBorder(BorderFactory.createEmptyBorder(16, 16, 16, 16));
-        root.setBackground(new Color(245, 242, 252));
+        root.setBackground(Theme.COLOR_BG);
 
         root.add(createHeaderPanel(), BorderLayout.NORTH);
         root.add(createCenterPanel(), BorderLayout.CENTER);
         root.add(createFooterPanel(), BorderLayout.SOUTH);
-
-        add(root);
-        loadHistory();
+        return root;
     }
 
     private JPanel createHeaderPanel() {
@@ -59,29 +68,33 @@ public class PayMenuFrame extends JFrame {
 
         JPanel titleBlock = new JPanel(new GridLayout(0, 1, 0, 4));
         titleBlock.setOpaque(false);
-        JLabel heading = new JLabel("Payments");
-        heading.setFont(new Font("SansSerif", Font.BOLD, 24));
-        JLabel subtitle = new JLabel("UPI, account transfers, and card payments in one place.");
-        subtitle.setFont(new Font("SansSerif", Font.PLAIN, 13));
-        subtitle.setForeground(new Color(95, 95, 115));
+        JLabel heading = new JLabel("Payments & Transfers");
+        heading.setFont(Theme.FONT_TITLE);
+        heading.setForeground(Theme.COLOR_TEXT_PRIMARY);
+
+        JLabel subtitle = new JLabel("Instant UPI transfers, account payments, and card transactions.");
+        subtitle.setFont(Theme.FONT_BODY);
+        subtitle.setForeground(Theme.COLOR_TEXT_SECONDARY);
         titleBlock.add(heading);
         titleBlock.add(subtitle);
 
         JPanel upiCard = new JPanel(new BorderLayout(8, 8));
         upiCard.setBorder(BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(new Color(220, 210, 238), 1, true),
-            BorderFactory.createEmptyBorder(12, 14, 12, 14)
+            BorderFactory.createLineBorder(Theme.COLOR_BORDER, 1),
+            BorderFactory.createEmptyBorder(10, 14, 10, 14)
         ));
-        upiCard.setBackground(Color.WHITE);
+        upiCard.setBackground(Theme.COLOR_SURFACE);
 
-        JLabel upiTitle = new JLabel("Your UPI ID");
-        upiTitle.setFont(new Font("SansSerif", Font.BOLD, 13));
+        JLabel upiTitle = new JLabel("Your Registered UPI ID");
+        upiTitle.setFont(Theme.FONT_SMALL_BOLD);
+        upiTitle.setForeground(Theme.COLOR_TEXT_SECONDARY);
+
         JTextField upiField = new JTextField(senderUpiId == null ? "Not available" : senderUpiId);
         upiField.setEditable(false);
-        upiField.setBorder(BorderFactory.createEmptyBorder(6, 8, 6, 8));
-        upiField.setBackground(new Color(250, 248, 255));
+        styleInputField(upiField);
 
         JButton copyButton = new JButton("Copy");
+        styleSecondaryButton(copyButton);
         copyButton.addActionListener(e -> copyUpiId(upiField.getText()));
 
         JPanel row = new JPanel(new BorderLayout(8, 8));
@@ -99,8 +112,12 @@ public class PayMenuFrame extends JFrame {
 
     private JComponent createCenterPanel() {
         JTabbedPane tabs = new JTabbedPane();
-        tabs.addTab("Quick Pay", createQuickPayPanel());
-        tabs.addTab("Transaction History", createHistoryPanel());
+        tabs.setFont(Theme.FONT_BODY_BOLD);
+        tabs.setBackground(Theme.COLOR_SURFACE);
+        tabs.setForeground(Theme.COLOR_TEXT_PRIMARY);
+
+        tabs.addTab("Quick Transfer Options", createQuickPayPanel());
+        tabs.addTab("Payment History", createHistoryPanel());
         return tabs;
     }
 
@@ -112,38 +129,41 @@ public class PayMenuFrame extends JFrame {
         cards.setOpaque(false);
         cards.add(createActionCard(
             "UPI Transfer",
-            "Send money using a UPI ID or 10-digit phone number.",
-            "Pay Now",
+            "Send funds instantly using a VPA UPI ID or phone number.",
+            "Pay via UPI",
             e -> showUPIInterface()
         ));
         cards.add(createActionCard(
             "Bank Transfer",
-            "Move funds to any account number through NEFT-style transfer.",
-            "Transfer",
+            "Direct money transfer to any bank account number.",
+            "Account Transfer",
             e -> showMoneyTransferInterface()
         ));
         cards.add(createActionCard(
-            "Card Transfer",
-            "Use card details for a controlled transfer flow.",
+            "Card Payment",
+            "Use card details for secure merchant or user transfer.",
             "Pay by Card",
             e -> showCardTransferInterface()
         ));
 
         JPanel info = new JPanel(new BorderLayout());
         info.setBorder(BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(new Color(228, 228, 240), 1, true),
-            BorderFactory.createEmptyBorder(12, 14, 12, 14)
+            BorderFactory.createLineBorder(Theme.COLOR_BORDER, 1),
+            BorderFactory.createEmptyBorder(14, 16, 14, 16)
         ));
-        info.setBackground(Color.WHITE);
+        info.setBackground(Theme.COLOR_SURFACE);
 
         JTextArea notes = new JTextArea(
-            "UPI mapping uses the registered mobile number in the form 9876543210@upi.\n" +
-            "You can enter either the full UPI ID or just the 10-digit phone number.");
+            "UPI Transfer Note:\n" +
+            "• Mobile UPI format: 9876543210@upi\n" +
+            "• You can enter either the full UPI address or 10-digit phone number.\n" +
+            "• All debit transfers send immediate confirmation emails and record in your ledger.");
         notes.setEditable(false);
         notes.setOpaque(false);
         notes.setLineWrap(true);
         notes.setWrapStyleWord(true);
-        notes.setFont(new Font("SansSerif", Font.PLAIN, 13));
+        notes.setFont(Theme.FONT_BODY);
+        notes.setForeground(Theme.COLOR_TEXT_SECONDARY);
         info.add(notes, BorderLayout.CENTER);
 
         panel.add(cards, BorderLayout.NORTH);
@@ -166,7 +186,7 @@ public class PayMenuFrame extends JFrame {
         };
 
         JTable historyTable = new JTable(historyTableModel);
-        historyTable.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
+        styleTable(historyTable);
         historyTable.getColumnModel().getColumn(0).setPreferredWidth(190);
         historyTable.getColumnModel().getColumn(1).setPreferredWidth(130);
         historyTable.getColumnModel().getColumn(2).setPreferredWidth(130);
@@ -178,9 +198,11 @@ public class PayMenuFrame extends JFrame {
         historyTable.getColumnModel().getColumn(8).setPreferredWidth(180);
 
         JScrollPane scrollPane = new JScrollPane(historyTable);
-        scrollPane.setBorder(BorderFactory.createLineBorder(new Color(228, 228, 240), 1, true));
+        scrollPane.getViewport().setBackground(Theme.COLOR_SURFACE);
+        scrollPane.setBorder(BorderFactory.createLineBorder(Theme.COLOR_BORDER, 1));
 
         JButton refreshButton = new JButton("Refresh History");
+        styleSecondaryButton(refreshButton);
         refreshButton.addActionListener(e -> loadHistory());
 
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT));
@@ -196,32 +218,34 @@ public class PayMenuFrame extends JFrame {
         JPanel footer = new JPanel(new FlowLayout(FlowLayout.RIGHT));
         footer.setOpaque(false);
 
-        JButton backButton = new JButton("Back");
-        backButton.addActionListener(e -> {
-            if (previousFrame != null) {
+        if (previousFrame != null) {
+            JButton backButton = new JButton("Back");
+            styleSecondaryButton(backButton);
+            backButton.addActionListener(e -> {
                 previousFrame.setVisible(true);
-            }
-            dispose();
-        });
-        footer.add(backButton);
+                dispose();
+            });
+            footer.add(backButton);
+        }
         return footer;
     }
 
     private JPanel createActionCard(String title, String subtitle, String actionText, java.awt.event.ActionListener listener) {
         JPanel card = new JPanel(new BorderLayout(10, 10));
         card.setBorder(BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(new Color(222, 214, 236), 1, true),
-            BorderFactory.createEmptyBorder(16, 16, 16, 16)
+            BorderFactory.createLineBorder(Theme.COLOR_BORDER, 1),
+            BorderFactory.createEmptyBorder(18, 18, 18, 18)
         ));
-        card.setBackground(Color.WHITE);
+        card.setBackground(Theme.COLOR_SURFACE);
 
         JLabel titleLabel = new JLabel(title);
-        titleLabel.setFont(new Font("SansSerif", Font.BOLD, 16));
-        JLabel subtitleLabel = new JLabel("<html><body style='width: 220px;'>" + subtitle + "</body></html>");
-        subtitleLabel.setFont(new Font("SansSerif", Font.PLAIN, 13));
-        subtitleLabel.setForeground(new Color(92, 92, 110));
+        titleLabel.setFont(Theme.FONT_HEADING);
+        titleLabel.setForeground(Theme.COLOR_TEXT_PRIMARY);
+
+        JLabel subtitleLabel = new JLabel("<html><body style='width: 220px; color: #6B6B6B; font-family: sans-serif; font-size: 11px;'>" + subtitle + "</body></html>");
 
         JButton actionButton = new JButton(actionText);
+        stylePrimaryButton(actionButton);
         actionButton.addActionListener(listener);
 
         card.add(titleLabel, BorderLayout.NORTH);
@@ -248,180 +272,222 @@ public class PayMenuFrame extends JFrame {
         if (senderUpiId == null || senderUpiId.trim().isEmpty()) {
             JOptionPane.showMessageDialog(this,
                 "UPI ID is not available. Please update a valid 10-digit phone number in your profile.",
-                "UPI Not Available",
-                JOptionPane.WARNING_MESSAGE);
+                "UPI Error",
+                JOptionPane.ERROR_MESSAGE);
             return;
         }
 
-        JTextField upiIdField = new JTextField(senderUpiId);
-        upiIdField.setEditable(false);
-
-        panel.add(new JLabel("Your UPI ID:"));
-        panel.add(upiIdField);
-        panel.add(new JLabel("Beneficiary UPI ID or Mobile Number:"));
+        panel.add(new JLabel("Beneficiary UPI ID or Phone Number:"));
         panel.add(beneficiaryUpiField);
-        panel.add(new JLabel("Enter Amount:"));
+        panel.add(new JLabel("Amount (₹):"));
         panel.add(amountField);
         panel.add(new JLabel("Remarks:"));
         panel.add(remarksField);
 
-        int result = JOptionPane.showConfirmDialog(this, panel, "UPI Payment", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
-        if (result == JOptionPane.OK_OPTION) {
-            processUpiTransfer(
-                beneficiaryUpiField.getText().trim(),
-                amountField.getText().trim(),
-                remarksField.getText().trim(),
-                senderUpiId
-            );
-        }
-    }
+        int result = JOptionPane.showConfirmDialog(
+            this,
+            panel,
+            "Send Money via UPI",
+            JOptionPane.OK_CANCEL_OPTION,
+            JOptionPane.PLAIN_MESSAGE
+        );
 
-    private void processUpiTransfer(String beneficiaryUpiId, String amountText, String remarks, String senderUpiId) {
+        if (result != JOptionPane.OK_OPTION) {
+            return;
+        }
+
+        String recipientInput = beneficiaryUpiField.getText() == null ? "" : beneficiaryUpiField.getText().trim();
+        String amountText = amountField.getText() == null ? "" : amountField.getText().trim();
+        String remarks = remarksField.getText() == null ? "" : remarksField.getText().trim();
+
+        if (recipientInput.isEmpty() || amountText.isEmpty()) {
+            JOptionPane.showMessageDialog(this, "Recipient UPI ID / Phone and Amount are required.", "Validation Error", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
         double amount;
         try {
             amount = Double.parseDouble(amountText);
+            if (amount <= 0) throw new NumberFormatException();
         } catch (NumberFormatException ex) {
-            JOptionPane.showMessageDialog(this, "Please enter a valid numeric amount.", "Validation Error", JOptionPane.WARNING_MESSAGE);
+            JOptionPane.showMessageDialog(this, "Please enter a valid positive transfer amount.", "Validation Error", JOptionPane.WARNING_MESSAGE);
             return;
         }
 
         try {
-            String txnNo = TransactionService.transferByUpi(
-                userId,
-                beneficiaryUpiId,
-                amount,
-                senderUpiId,
-                remarks
-            );
-            JOptionPane.showMessageDialog(this,
-                "UPI transaction successful.\nTransaction No: " + txnNo,
-                "Success",
-                JOptionPane.INFORMATION_MESSAGE);
+            TransactionService.transferByUpi(userId, recipientInput, amount, senderUpiId, remarks);
+            JOptionPane.showMessageDialog(this, "UPI Payment of ₹" + String.format("%.2f", amount) + " completed successfully.");
             loadHistory();
-        } catch (IllegalArgumentException | IllegalStateException ex) {
-            JOptionPane.showMessageDialog(this, ex.getMessage(), "Transaction Failed", JOptionPane.WARNING_MESSAGE);
+        } catch (SecurityException ex) {
+            JOptionPane.showMessageDialog(this, ex.getMessage(), "🚨 Security Alert - Transaction Blocked", JOptionPane.ERROR_MESSAGE);
+        } catch (IllegalStateException | IllegalArgumentException ex) {
+            JOptionPane.showMessageDialog(this, ex.getMessage(), "Transfer Failed", JOptionPane.WARNING_MESSAGE);
         } catch (SQLException ex) {
-            JOptionPane.showMessageDialog(this, "Transaction failed: " + ex.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
+            JOptionPane.showMessageDialog(this, "Database error during UPI transfer: " + ex.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
         }
     }
 
     private void showMoneyTransferInterface() {
         JPanel panel = new JPanel(new GridLayout(0, 1, 8, 8));
-        JTextField accountNumberField = new JTextField();
+        JTextField toAccountField = new JTextField();
         JTextField amountField = new JTextField();
         JTextField remarksField = new JTextField();
 
-        panel.add(new JLabel("Enter Account Number:"));
-        panel.add(accountNumberField);
-        panel.add(new JLabel("Enter Amount:"));
+        panel.add(new JLabel("Target Account Number:"));
+        panel.add(toAccountField);
+        panel.add(new JLabel("Amount (₹):"));
         panel.add(amountField);
         panel.add(new JLabel("Remarks:"));
         panel.add(remarksField);
 
-        int result = JOptionPane.showConfirmDialog(this, panel, "Bank Transfer", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
-        if (result == JOptionPane.OK_OPTION) {
-            processTransfer(
-                "NEFT",
-                accountNumberField.getText().trim(),
-                amountField.getText().trim(),
-                remarksField.getText().trim(),
-                null
-            );
+        int result = JOptionPane.showConfirmDialog(
+            this,
+            panel,
+            "Direct Bank Account Transfer",
+            JOptionPane.OK_CANCEL_OPTION,
+            JOptionPane.PLAIN_MESSAGE
+        );
+
+        if (result != JOptionPane.OK_OPTION) {
+            return;
+        }
+
+        String toAccount = toAccountField.getText() == null ? "" : toAccountField.getText().trim();
+        String amountText = amountField.getText() == null ? "" : amountField.getText().trim();
+        String remarks = remarksField.getText() == null ? "" : remarksField.getText().trim();
+
+        if (toAccount.isEmpty() || amountText.isEmpty()) {
+            JOptionPane.showMessageDialog(this, "Target Account Number and Amount are required.", "Validation Error", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        double amount;
+        try {
+            amount = Double.parseDouble(amountText);
+            if (amount <= 0) throw new NumberFormatException();
+        } catch (NumberFormatException ex) {
+            JOptionPane.showMessageDialog(this, "Please enter a valid positive transfer amount.", "Validation Error", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        try {
+            TransactionService.transferBetweenAccounts(userId, toAccount, amount, "NEFT", "NEFT_TRANSFER", remarks);
+            JOptionPane.showMessageDialog(this, "Account Transfer of ₹" + String.format("%.2f", amount) + " completed successfully.");
+            loadHistory();
+        } catch (SecurityException ex) {
+            JOptionPane.showMessageDialog(this, ex.getMessage(), "🚨 Security Alert - Transaction Blocked", JOptionPane.ERROR_MESSAGE);
+        } catch (IllegalStateException | IllegalArgumentException ex) {
+            JOptionPane.showMessageDialog(this, ex.getMessage(), "Transfer Failed", JOptionPane.WARNING_MESSAGE);
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(this, "Database error during account transfer: " + ex.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
         }
     }
 
     private void showCardTransferInterface() {
         JPanel panel = new JPanel(new GridLayout(0, 1, 8, 8));
         JTextField cardNumberField = new JTextField();
-        JTextField cvvField = new JTextField();
         JTextField expiryField = new JTextField();
-        JTextField beneficiaryAccountField = new JTextField();
+        JPasswordField cvvField = new JPasswordField();
+        JTextField recipientField = new JTextField();
         JTextField amountField = new JTextField();
 
-        panel.add(new JLabel("Enter Card Number:"));
+        panel.add(new JLabel("Debit Card Number (16 digits):"));
         panel.add(cardNumberField);
-        panel.add(new JLabel("Enter CVV:"));
-        panel.add(cvvField);
-        panel.add(new JLabel("Enter Expiry Date (MM/YY):"));
+        panel.add(new JLabel("Expiry (MM/YY):"));
         panel.add(expiryField);
-        panel.add(new JLabel("Beneficiary Account Number:"));
-        panel.add(beneficiaryAccountField);
-        panel.add(new JLabel("Enter Amount:"));
+        panel.add(new JLabel("CVV (3 digits):"));
+        panel.add(cvvField);
+        panel.add(new JLabel("Recipient Account Number:"));
+        panel.add(recipientField);
+        panel.add(new JLabel("Amount (₹):"));
         panel.add(amountField);
 
-        int result = JOptionPane.showConfirmDialog(this, panel, "Card Transfer", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
-        if (result == JOptionPane.OK_OPTION) {
-            String reference = "CARD=****" + last4(cardNumberField.getText().trim()) + ",EXP=" + expiryField.getText().trim();
-            processTransfer(
-                "CARD",
-                beneficiaryAccountField.getText().trim(),
-                amountField.getText().trim(),
-                "Card transfer",
-                reference
-            );
-        }
-    }
+        int result = JOptionPane.showConfirmDialog(
+            this,
+            panel,
+            "Card-Based Payment",
+            JOptionPane.OK_CANCEL_OPTION,
+            JOptionPane.PLAIN_MESSAGE
+        );
 
-    private void processTransfer(String channel, String destinationAccount, String amountText, String remarks, String referenceValue) {
+        if (result != JOptionPane.OK_OPTION) {
+            return;
+        }
+
+        String cardNumber = cardNumberField.getText() == null ? "" : cardNumberField.getText().trim();
+        String expiry = expiryField.getText() == null ? "" : expiryField.getText().trim();
+        String cvv = new String(cvvField.getPassword()).trim();
+        String recipient = recipientField.getText() == null ? "" : recipientField.getText().trim();
+        String amountText = amountField.getText() == null ? "" : amountField.getText().trim();
+
+        if (cardNumber.isEmpty() || expiry.isEmpty() || cvv.isEmpty() || recipient.isEmpty() || amountText.isEmpty()) {
+            JOptionPane.showMessageDialog(this, "All card payment fields are required.", "Validation Error", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
         double amount;
         try {
             amount = Double.parseDouble(amountText);
+            if (amount <= 0) throw new NumberFormatException();
         } catch (NumberFormatException ex) {
-            JOptionPane.showMessageDialog(this, "Please enter a valid numeric amount.", "Validation Error", JOptionPane.WARNING_MESSAGE);
+            JOptionPane.showMessageDialog(this, "Please enter a valid positive transfer amount.", "Validation Error", JOptionPane.WARNING_MESSAGE);
             return;
         }
 
         try {
-            String txnNo = TransactionService.transferBetweenAccounts(
-                userId,
-                destinationAccount,
-                amount,
-                channel,
-                referenceValue,
-                remarks
-            );
-            JOptionPane.showMessageDialog(this,
-                "Transaction successful.\nTransaction No: " + txnNo,
-                "Success",
-                JOptionPane.INFORMATION_MESSAGE);
+            String cardRef = "Card ending ****" + (cardNumber.length() >= 4 ? cardNumber.substring(cardNumber.length() - 4) : "1234");
+            TransactionService.transferBetweenAccounts(userId, recipient, amount, "CARD", cardRef, "Card transfer payment");
+            JOptionPane.showMessageDialog(this, "Card Transfer of ₹" + String.format("%.2f", amount) + " completed successfully.");
             loadHistory();
-        } catch (IllegalArgumentException | IllegalStateException ex) {
-            JOptionPane.showMessageDialog(this, ex.getMessage(), "Transaction Failed", JOptionPane.WARNING_MESSAGE);
+        } catch (SecurityException ex) {
+            JOptionPane.showMessageDialog(this, ex.getMessage(), "🚨 Security Alert - Transaction Blocked", JOptionPane.ERROR_MESSAGE);
+        } catch (IllegalStateException | IllegalArgumentException ex) {
+            JOptionPane.showMessageDialog(this, ex.getMessage(), "Card Payment Failed", JOptionPane.WARNING_MESSAGE);
         } catch (SQLException ex) {
-            JOptionPane.showMessageDialog(this, "Transaction failed: " + ex.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
+            JOptionPane.showMessageDialog(this, "Database error during card transfer: " + ex.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
         }
     }
 
     private void loadHistory() {
+        if (historyTableModel == null) return;
         historyTableModel.setRowCount(0);
         try {
             List<TransactionRecord> records = TransactionService.getUserTransactions(userId);
-            for (TransactionRecord record : records) {
+            for (TransactionRecord r : records) {
                 historyTableModel.addRow(new Object[] {
-                    safe(record.transactionNo),
-                    safe(record.fromAccountNumber),
-                    safe(record.toAccountNumber),
-                    safe(record.channel),
-                    safe(record.referenceValue),
-                    String.format("%.2f", record.amount),
-                    safe(record.remarks),
-                    safe(record.status),
-                    record.createdAt
+                    safe(r.transactionNo),
+                    safe(r.fromAccountNumber),
+                    safe(r.toAccountNumber),
+                    safe(r.channel),
+                    safe(r.referenceValue),
+                    String.format("%.2f", r.amount),
+                    safe(r.remarks),
+                    safe(r.status),
+                    r.createdAt == null ? "N/A" : r.createdAt.toString()
                 });
             }
         } catch (SQLException ex) {
-            JOptionPane.showMessageDialog(this, "Unable to load transaction history: " + ex.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
+            JOptionPane.showMessageDialog(this, "Failed to load payment history: " + ex.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
         }
     }
 
-    private String safe(String value) {
-        return value == null || value.trim().isEmpty() ? "-" : value;
+    private String safe(String v) {
+        return v == null || v.trim().isEmpty() ? "N/A" : v;
     }
 
-    private String last4(String value) {
-        if (value == null || value.length() < 4) {
-            return "0000";
-        }
-        return value.substring(value.length() - 4);
+    private void styleInputField(JTextField field) {
+        Theme.styleInputField(field);
+    }
+
+    private void stylePrimaryButton(JButton btn) {
+        Theme.stylePrimaryButton(btn);
+    }
+
+    private void styleSecondaryButton(JButton btn) {
+        Theme.styleSecondaryButton(btn);
+    }
+
+    private void styleTable(JTable table) {
+        Theme.styleTable(table);
     }
 }

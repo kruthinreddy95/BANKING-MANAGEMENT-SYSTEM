@@ -36,8 +36,9 @@ import static org.bytedeco.opencv.global.opencv_imgproc.equalizeHist;
 
 public class FaceVerificationService {
 
-    public static final double AADHAAR_APPROVAL_THRESHOLD = 0.62;
-    public static final double MASTER_DB_FACE_THRESHOLD = 0.90;
+    // Lowered to 30.0% — Aadhaar photos can be old/dated, so a more lenient
+    // threshold prevents false rejections for legitimate users.
+    public static final double AADHAAR_APPROVAL_THRESHOLD = 0.30;
 
     private static final int DEFAULT_CAM_WIDTH = 640;
     private static final int DEFAULT_CAM_HEIGHT = 480;
@@ -53,25 +54,39 @@ public class FaceVerificationService {
 
         String lower = documentFile.getName().toLowerCase(Locale.ROOT);
 
-        // For PDFs (like Aadhaar), try each page at multiple DPIs for best face detection.
+        // For PDFs (like Aadhaar), try each page at multiple DPIs for best face
+        // detection.
         if (lower.endsWith(".pdf")) {
             try (PDDocument pdfDoc = PDDocument.load(documentFile)) {
                 PDFRenderer renderer = new PDFRenderer(pdfDoc);
                 int numPages = pdfDoc.getNumberOfPages();
-                int[] dpis = {300, 220, 150};
+                int[] dpis = { 300, 220, 150 };
 
                 for (int page = 0; page < numPages; page++) {
                     for (int dpi : dpis) {
                         try {
                             BufferedImage rendered = renderer.renderImageWithDPI(page, dpi);
-                            System.out.println("DEBUG: Trying face detection on page " + (page + 1) + " at " + dpi + " DPI (" + rendered.getWidth() + "x" + rendered.getHeight() + ")");
+                            System.out.println("DEBUG: Trying face detection on page " + (page + 1) + " at " + dpi
+                                    + " DPI (" + rendered.getWidth() + "x" + rendered.getHeight() + ")");
+
+                            // 1. Try Python AI Microservice (InsightFace SCRFD face detector)
+                            BufferedImage aiCropped = cropFaceViaAIService(rendered);
+                            if (aiCropped != null) {
+                                System.out.println("DEBUG: Face detected & cropped by AI Microservice on page "
+                                        + (page + 1) + " at " + dpi + " DPI!");
+                                return aiCropped;
+                            }
+
+                            // 2. Try OpenCV Haar Cascade fallback
                             BufferedImage detected = detectAndCropFace(rendered);
                             if (detected != null) {
-                                System.out.println("DEBUG: Face detected on page " + (page + 1) + " at " + dpi + " DPI!");
+                                System.out.println("DEBUG: Face detected by Haar Cascade on page " + (page + 1) + " at "
+                                        + dpi + " DPI!");
                                 return detected;
                             }
                         } catch (Exception e) {
-                            System.out.println("DEBUG: Failed to render page " + (page + 1) + " at " + dpi + " DPI: " + e.getMessage());
+                            System.out.println("DEBUG: Failed to render page " + (page + 1) + " at " + dpi + " DPI: "
+                                    + e.getMessage());
                         }
                     }
                 }
@@ -89,6 +104,11 @@ public class FaceVerificationService {
             throw new IOException("Unsupported document format for face extraction.");
         }
 
+        BufferedImage aiCropped = cropFaceViaAIService(source);
+        if (aiCropped != null) {
+            return aiCropped;
+        }
+
         BufferedImage detected = detectAndCropFace(source);
         if (detected != null) {
             return detected;
@@ -102,7 +122,8 @@ public class FaceVerificationService {
         try (WebcamSession session = openWebcamSession()) {
             return captureBestLivePhoto(session, 12, 80L);
         } catch (Exception ex) {
-            throw new IllegalStateException("Unable to capture webcam photo. Check camera permissions and close other camera apps.", ex);
+            throw new IllegalStateException(
+                    "Unable to capture webcam photo. Check camera permissions and close other camera apps.", ex);
         }
     }
 
@@ -159,6 +180,15 @@ public class FaceVerificationService {
             throw new IllegalArgumentException("Both document and live images are required.");
         }
 
+        // 1. Try Python AI Microservice (512D ArcFace embeddings + Cosine Similarity)
+        Double aiScore = compareFacesViaAIService(documentFace, livePhoto);
+        if (aiScore != null) {
+            System.out.println(
+                    "DEBUG: AI Microservice face comparison similarity score: " + String.format("%.4f", aiScore));
+            return aiScore;
+        }
+
+        System.out.println("DEBUG: AI Microservice unreachable. Falling back to Java structural face comparison.");
         BufferedImage docFace = zoomDocumentFace(documentFace);
         BufferedImage liveFace = zoomLiveFace(livePhoto);
 
@@ -173,7 +203,7 @@ public class FaceVerificationService {
         // Blend with significant weight on regional grid comparison to catch local
         // facial feature mismatches (eyes, nose, mouth) that global metrics miss.
         double fused = (0.30 * structureScore) + (0.20 * edgeScore)
-                     + (0.15 * histogramScore) + (0.35 * regionScore);
+                + (0.15 * histogramScore) + (0.35 * regionScore);
 
         double docQuality = scoreImageQuality(docFace);
         double liveQuality = scoreLiveImage(livePhoto);
@@ -287,6 +317,213 @@ public class FaceVerificationService {
         return zoomDocumentFace(source);
     }
 
+    public static BufferedImage safeSubimage(BufferedImage source, int x, int y, int w, int h) {
+        if (source == null) {
+            return null;
+        }
+        int srcW = source.getWidth();
+        int srcH = source.getHeight();
+        if (srcW <= 0 || srcH <= 0) {
+            return source;
+        }
+
+        x = Math.max(0, Math.min(x, srcW - 1));
+        y = Math.max(0, Math.min(y, srcH - 1));
+
+        w = Math.max(1, Math.min(w, srcW - x));
+        h = Math.max(1, Math.min(h, srcH - y));
+
+        return source.getSubimage(x, y, w, h);
+    }
+
+    public static BufferedImage cropFaceViaAIService(BufferedImage image) {
+        if (image == null)
+            return null;
+        try {
+            File tempFile = File.createTempFile("doc_face_", ".jpg");
+            tempFile.deleteOnExit();
+            ImageIO.write(image, "jpg", tempFile);
+
+            // 1. Try InsightFace face crop endpoint
+            BufferedImage cropped = sendCropRequestToAIService(tempFile, "http://localhost:5001/api/face/crop");
+            if (cropped != null) {
+                return cropped;
+            }
+
+            // 2. Fallback to YOLO document image detection endpoint
+            BufferedImage yoloCropped = sendCropRequestToAIService(tempFile,
+                    "http://localhost:5001/api/document/detect-image?confidence_threshold=0.20");
+            if (yoloCropped != null) {
+                return yoloCropped;
+            }
+        } catch (Exception e) {
+            System.out.println("DEBUG: AI crop service request error: " + e.getMessage());
+        }
+        return null;
+    }
+
+    private static BufferedImage sendCropRequestToAIService(File tempFile, String url) {
+        try {
+            String boundary = "---" + System.currentTimeMillis();
+            java.net.URL targetUrl = java.net.URI.create(url).toURL();
+            java.net.HttpURLConnection conn = (java.net.HttpURLConnection) targetUrl.openConnection();
+            conn.setConnectTimeout(4000);
+            conn.setReadTimeout(8000);
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+
+            try (java.io.OutputStream os = conn.getOutputStream();
+                    java.io.PrintWriter writer = new java.io.PrintWriter(new java.io.OutputStreamWriter(os, "UTF-8"),
+                            true)) {
+
+                writer.append("--").append(boundary).append("\r\n");
+                writer.append("Content-Disposition: form-data; name=\"file\"; filename=\"doc.jpg\"\r\n");
+                writer.append("Content-Type: image/jpeg\r\n\r\n");
+                writer.flush();
+
+                java.nio.file.Files.copy(tempFile.toPath(), os);
+                os.flush();
+
+                writer.append("\r\n");
+                writer.append("--").append(boundary).append("--\r\n");
+                writer.flush();
+            }
+
+            int code = conn.getResponseCode();
+            if (code == 200) {
+                try (java.io.InputStream is = conn.getInputStream();
+                        java.io.BufferedReader br = new java.io.BufferedReader(
+                                new java.io.InputStreamReader(is, "UTF-8"))) {
+                    StringBuilder response = new StringBuilder();
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        response.append(line);
+                    }
+                    String json = response.toString();
+                    int idx = json.indexOf("\"cropped_image_base64\":\"");
+                    if (idx != -1) {
+                        int start = idx + "\"cropped_image_base64\":\"".length();
+                        int end = json.indexOf("\"", start);
+                        if (end != -1) {
+                            String b64 = json.substring(start, end);
+                            byte[] bytes = java.util.Base64.getDecoder().decode(b64);
+                            return ImageIO.read(new java.io.ByteArrayInputStream(bytes));
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            System.out.println("DEBUG: AI crop service helper error for " + url + ": " + e.getMessage());
+        }
+        return null;
+    }
+
+    public static Double compareFacesViaAIService(BufferedImage docFace, BufferedImage liveFace) {
+        if (docFace == null || liveFace == null) return null;
+        try {
+            // Encode images to JPEG bytes in memory — avoids PrintWriter corrupting binary data
+            byte[] docBytes  = toJpegBytes(docFace);
+            byte[] liveBytes = toJpegBytes(liveFace);
+            if (docBytes == null || liveBytes == null) {
+                System.out.println("DEBUG: Failed to encode face images to JPEG bytes.");
+                return null;
+            }
+
+            String boundary = "----BankingBoundary" + System.currentTimeMillis();
+            byte[] CRLF     = "\r\n".getBytes("UTF-8");
+            byte[] DASHDASH = "--".getBytes("UTF-8");
+
+            // Build full multipart body as raw bytes — no PrintWriter touching binary data
+            java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
+
+            // Part 1: document face
+            body.write(DASHDASH); body.write(boundary.getBytes("UTF-8")); body.write(CRLF);
+            body.write("Content-Disposition: form-data; name=\"file1\"; filename=\"doc.jpg\"".getBytes("UTF-8")); body.write(CRLF);
+            body.write("Content-Type: image/jpeg".getBytes("UTF-8")); body.write(CRLF); body.write(CRLF);
+            body.write(docBytes); body.write(CRLF);
+
+            // Part 2: live face
+            body.write(DASHDASH); body.write(boundary.getBytes("UTF-8")); body.write(CRLF);
+            body.write("Content-Disposition: form-data; name=\"file2\"; filename=\"live.jpg\"".getBytes("UTF-8")); body.write(CRLF);
+            body.write("Content-Type: image/jpeg".getBytes("UTF-8")); body.write(CRLF); body.write(CRLF);
+            body.write(liveBytes); body.write(CRLF);
+
+            // Closing boundary
+            body.write(DASHDASH); body.write(boundary.getBytes("UTF-8")); body.write(DASHDASH); body.write(CRLF);
+
+            byte[] bodyBytes = body.toByteArray();
+
+            String url = "http://localhost:5001/api/face/compare?threshold=0.30";
+            java.net.URL targetUrl = java.net.URI.create(url).toURL();
+            java.net.HttpURLConnection conn = (java.net.HttpURLConnection) targetUrl.openConnection();
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(15000);
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+            conn.setRequestProperty("Content-Length", String.valueOf(bodyBytes.length));
+
+            try (java.io.OutputStream os = conn.getOutputStream()) {
+                os.write(bodyBytes);
+                os.flush();
+            }
+
+            int code = conn.getResponseCode();
+            System.out.println("DEBUG: /api/face/compare HTTP status = " + code);
+
+            java.io.InputStream responseStream = (code == 200)
+                ? conn.getInputStream() : conn.getErrorStream();
+
+            String json = "";
+            if (responseStream != null) {
+                try (java.io.BufferedReader br = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(responseStream, "UTF-8"))) {
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line);
+                    json = sb.toString();
+                }
+            }
+            System.out.println("DEBUG: /api/face/compare response = " + json);
+
+            if (code == 200) {
+                int idx = json.indexOf("\"similarity_score\":");
+                if (idx != -1) {
+                    int start = idx + "\"similarity_score\":".length();
+                    int end = json.indexOf(",", start);
+                    if (end == -1) end = json.indexOf("}", start);
+                    if (end != -1) {
+                        double score = Double.parseDouble(json.substring(start, end).trim());
+                        System.out.println("DEBUG: Parsed similarity score = " + score);
+                        return score;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            System.out.println("DEBUG: AI compare service request error: " + e.getMessage());
+            e.printStackTrace();
+        }
+        return null;
+    }
+
+    /** Encodes a BufferedImage to JPEG bytes safely (ensures RGB, not ARGB). */
+    private static byte[] toJpegBytes(BufferedImage img) {
+        if (img == null) return null;
+        try {
+            BufferedImage rgb = new BufferedImage(img.getWidth(), img.getHeight(), BufferedImage.TYPE_INT_RGB);
+            java.awt.Graphics2D g = rgb.createGraphics();
+            g.drawImage(img, 0, 0, null);
+            g.dispose();
+            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+            ImageIO.write(rgb, "jpg", baos);
+            return baos.toByteArray();
+        } catch (Exception e) {
+            System.out.println("DEBUG: toJpegBytes error: " + e.getMessage());
+            return null;
+        }
+    }
+
     public static BufferedImage detectAndCropFace(BufferedImage image) {
         if (image == null) {
             return null;
@@ -336,7 +573,7 @@ public class FaceVerificationService {
             int w = Math.min(image.getWidth() - x, largest.width() + (2 * pad));
             int h = Math.min(image.getHeight() - y, largest.height() + (2 * pad));
 
-            return image.getSubimage(x, y, w, h);
+            return safeSubimage(image, x, y, w, h);
         } catch (Exception ignored) {
             return null;
         } finally {
@@ -418,12 +655,7 @@ public class FaceVerificationService {
         int cw = (int) (w * 0.34);
         int ch = (int) (h * 0.45);
 
-        x = Math.max(0, Math.min(x, w - 1));
-        y = Math.max(0, Math.min(y, h - 1));
-        cw = Math.max(40, Math.min(cw, w - x));
-        ch = Math.max(50, Math.min(ch, h - y));
-
-        return source.getSubimage(x, y, cw, ch);
+        return safeSubimage(source, x, y, cw, ch);
     }
 
     private static BufferedImage centerPortraitCrop(BufferedImage source) {
@@ -435,13 +667,7 @@ public class FaceVerificationService {
         int x = Math.max(0, (w - cw) / 2);
         int y = Math.max(0, (h - ch) / 2);
 
-        if (x + cw > w) {
-            cw = w - x;
-        }
-        if (y + ch > h) {
-            ch = h - y;
-        }
-        return source.getSubimage(x, y, cw, ch);
+        return safeSubimage(source, x, y, cw, ch);
     }
 
     private static BufferedImage preprocess(BufferedImage image, int width, int height) {
@@ -576,8 +802,8 @@ public class FaceVerificationService {
                     continue;
                 }
 
-                BufferedImage cellA = a.getSubimage(x, y, w, h);
-                BufferedImage cellB = b.getSubimage(x, y, w, h);
+                BufferedImage cellA = safeSubimage(a, x, y, w, h);
+                BufferedImage cellB = safeSubimage(b, x, y, w, h);
 
                 double cellNCC = normalizedCrossCorrelation(cellA, cellB);
                 totalScore += cellNCC;
@@ -718,7 +944,8 @@ public class FaceVerificationService {
 
             // 1. Try extracting from bundled classpath resource (most reliable).
             try {
-                java.io.InputStream is = FaceVerificationService.class.getResourceAsStream("/haarcascade_frontalface_default.xml");
+                java.io.InputStream is = FaceVerificationService.class
+                        .getResourceAsStream("/haarcascade_frontalface_default.xml");
                 if (is != null) {
                     File tempFile = File.createTempFile("haarcascade_frontalface_", ".xml");
                     tempFile.deleteOnExit();
@@ -740,7 +967,8 @@ public class FaceVerificationService {
 
             // 2. Try well-known system paths.
             List<Path> candidates = new ArrayList<>();
-            candidates.add(Paths.get("/opt/homebrew/opt/opencv/share/opencv4/haarcascades/haarcascade_frontalface_default.xml"));
+            candidates.add(Paths
+                    .get("/opt/homebrew/opt/opencv/share/opencv4/haarcascades/haarcascade_frontalface_default.xml"));
             candidates.add(Paths.get("/usr/local/share/opencv4/haarcascades/haarcascade_frontalface_default.xml"));
             candidates.add(Paths.get("/usr/share/opencv4/haarcascades/haarcascade_frontalface_default.xml"));
 
@@ -748,7 +976,8 @@ public class FaceVerificationService {
             try {
                 String userDir = System.getProperty("user.dir");
                 if (userDir != null) {
-                    Path projectResource = Paths.get(userDir, "src", "main", "resources", "haarcascade_frontalface_default.xml");
+                    Path projectResource = Paths.get(userDir, "src", "main", "resources",
+                            "haarcascade_frontalface_default.xml");
                     candidates.add(0, projectResource);
                 }
             } catch (Exception ignored) {
@@ -759,10 +988,10 @@ public class FaceVerificationService {
             if (Files.exists(userCache)) {
                 try (Stream<Path> stream = Files.walk(userCache, 8)) {
                     stream
-                        .filter(Files::isRegularFile)
-                        .filter(p -> p.getFileName().toString().equals("haarcascade_frontalface_default.xml"))
-                        .findFirst()
-                        .ifPresent(candidates::add);
+                            .filter(Files::isRegularFile)
+                            .filter(p -> p.getFileName().toString().equals("haarcascade_frontalface_default.xml"))
+                            .findFirst()
+                            .ifPresent(candidates::add);
                 } catch (IOException ignored) {
                     // Ignore and continue with known paths.
                 }
@@ -810,7 +1039,8 @@ public class FaceVerificationService {
      * suitable for cosine-similarity comparison.
      *
      * @param faceImage the cropped face image
-     * @return a double array representing the face embedding, or null if face not found
+     * @return a double array representing the face embedding, or null if face not
+     *         found
      */
     public static double[] generateFaceEmbedding(BufferedImage faceImage) {
         if (faceImage == null) {
@@ -943,7 +1173,6 @@ public class FaceVerificationService {
 
     /**
      * Converts raw photo bytes (JPEG/PNG) to a BufferedImage.
-     * Useful for converting stored master DB photos.
      */
     public static BufferedImage bytesToImage(byte[] photoBytes) {
         if (photoBytes == null || photoBytes.length == 0) {
@@ -994,7 +1223,8 @@ public class FaceVerificationService {
         }
         StringBuilder sb = new StringBuilder("[");
         for (int i = 0; i < embedding.length; i++) {
-            if (i > 0) sb.append(",");
+            if (i > 0)
+                sb.append(",");
             sb.append(String.format("%.8f", embedding[i]));
         }
         sb.append("]");
@@ -1086,6 +1316,387 @@ public class FaceVerificationService {
                     // Ignore close errors.
                 }
             }
+        }
+    }
+
+    // ── AI Microservice Integration: Liveness Verification ──────────────────
+    /**
+     * Calls the Python AI Microservice liveness/anti-spoofing endpoint to verify
+     * that the image is a genuine live photo and not a printed/screen replay attack.
+     * Returns a LivenessAIResult with scores, or null if the service is unreachable.
+     */
+    public static LivenessAIResult verifyLivenessViaAIService(BufferedImage livePhoto) {
+        if (livePhoto == null) return null;
+        try {
+            byte[] imageBytes = toJpegBytes(livePhoto);
+            if (imageBytes == null) return null;
+
+            String boundary = "----LivenessBoundary" + System.currentTimeMillis();
+            byte[] CRLF = "\r\n".getBytes("UTF-8");
+            byte[] DASHDASH = "--".getBytes("UTF-8");
+
+            java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
+            body.write(DASHDASH); body.write(boundary.getBytes("UTF-8")); body.write(CRLF);
+            body.write("Content-Disposition: form-data; name=\"file\"; filename=\"live.jpg\"".getBytes("UTF-8")); body.write(CRLF);
+            body.write("Content-Type: image/jpeg".getBytes("UTF-8")); body.write(CRLF); body.write(CRLF);
+            body.write(imageBytes); body.write(CRLF);
+            body.write(DASHDASH); body.write(boundary.getBytes("UTF-8")); body.write(DASHDASH); body.write(CRLF);
+
+            byte[] bodyBytes = body.toByteArray();
+            String url = "http://localhost:5001/api/liveness/verify";
+            java.net.URL targetUrl = java.net.URI.create(url).toURL();
+            java.net.HttpURLConnection conn = (java.net.HttpURLConnection) targetUrl.openConnection();
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(15000);
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+            conn.setRequestProperty("Content-Length", String.valueOf(bodyBytes.length));
+
+            try (java.io.OutputStream os = conn.getOutputStream()) {
+                os.write(bodyBytes);
+                os.flush();
+            }
+
+            int code = conn.getResponseCode();
+            System.out.println("DEBUG: /api/liveness/verify HTTP status = " + code);
+
+            java.io.InputStream responseStream = (code == 200) ? conn.getInputStream() : conn.getErrorStream();
+            String json = "";
+            if (responseStream != null) {
+                try (java.io.BufferedReader br = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(responseStream, "UTF-8"))) {
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line);
+                    json = sb.toString();
+                }
+            }
+            System.out.println("DEBUG: /api/liveness/verify response = " + json);
+
+            if (code == 200) {
+                boolean isLive = parseJsonBoolean(json, "is_live");
+                double livenessScore = parseJsonDouble(json, "liveness_score");
+                double sharpnessScore = parseJsonDouble(json, "sharpness_score");
+                double contrastScore = parseJsonDouble(json, "contrast_score");
+                boolean faceDetected = parseJsonBoolean(json, "face_detected");
+                String message = parseJsonString(json, "message");
+                return new LivenessAIResult(isLive, livenessScore, sharpnessScore, contrastScore, faceDetected, message);
+            }
+        } catch (Exception e) {
+            System.out.println("DEBUG: AI liveness service request error: " + e.getMessage());
+        }
+        return null;
+    }
+
+    // ── AI Microservice Integration: Face Authentication (1:1 / 1:N) ─────
+    /**
+     * Calls the Python AI Microservice face authentication endpoint.
+     * If userId is provided, performs 1:1 verification against vault.
+     * If userId is null, performs 1:N identification across all vault users.
+     * Returns AuthenticationAIResult or null if unreachable.
+     */
+    public static AuthenticationAIResult authenticateFaceViaAIService(BufferedImage faceImage, String userId) {
+        if (faceImage == null) return null;
+        try {
+            byte[] imageBytes = toJpegBytes(faceImage);
+            if (imageBytes == null) return null;
+
+            String boundary = "----AuthBoundary" + System.currentTimeMillis();
+            byte[] CRLF = "\r\n".getBytes("UTF-8");
+            byte[] DASHDASH = "--".getBytes("UTF-8");
+
+            java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
+
+            // Part 1: user_id (optional)
+            if (userId != null && !userId.trim().isEmpty()) {
+                body.write(DASHDASH); body.write(boundary.getBytes("UTF-8")); body.write(CRLF);
+                body.write("Content-Disposition: form-data; name=\"user_id\"".getBytes("UTF-8")); body.write(CRLF); body.write(CRLF);
+                body.write(userId.trim().getBytes("UTF-8")); body.write(CRLF);
+            }
+
+            // Part 2: threshold
+            body.write(DASHDASH); body.write(boundary.getBytes("UTF-8")); body.write(CRLF);
+            body.write("Content-Disposition: form-data; name=\"threshold\"".getBytes("UTF-8")); body.write(CRLF); body.write(CRLF);
+            body.write(String.valueOf(AADHAAR_APPROVAL_THRESHOLD).getBytes("UTF-8")); body.write(CRLF);
+
+            // Part 3: face image
+            body.write(DASHDASH); body.write(boundary.getBytes("UTF-8")); body.write(CRLF);
+            body.write("Content-Disposition: form-data; name=\"file\"; filename=\"face.jpg\"".getBytes("UTF-8")); body.write(CRLF);
+            body.write("Content-Type: image/jpeg".getBytes("UTF-8")); body.write(CRLF); body.write(CRLF);
+            body.write(imageBytes); body.write(CRLF);
+
+            body.write(DASHDASH); body.write(boundary.getBytes("UTF-8")); body.write(DASHDASH); body.write(CRLF);
+
+            byte[] bodyBytes = body.toByteArray();
+            String url = "http://localhost:5001/api/face/authenticate";
+            java.net.URL targetUrl = java.net.URI.create(url).toURL();
+            java.net.HttpURLConnection conn = (java.net.HttpURLConnection) targetUrl.openConnection();
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(15000);
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+            conn.setRequestProperty("Content-Length", String.valueOf(bodyBytes.length));
+
+            try (java.io.OutputStream os = conn.getOutputStream()) {
+                os.write(bodyBytes);
+                os.flush();
+            }
+
+            int code = conn.getResponseCode();
+            System.out.println("DEBUG: /api/face/authenticate HTTP status = " + code);
+
+            java.io.InputStream responseStream = (code == 200) ? conn.getInputStream() : conn.getErrorStream();
+            String json = "";
+            if (responseStream != null) {
+                try (java.io.BufferedReader br = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(responseStream, "UTF-8"))) {
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line);
+                    json = sb.toString();
+                }
+            }
+            System.out.println("DEBUG: /api/face/authenticate response = " + json);
+
+            if (code == 200) {
+                boolean authenticated = parseJsonBoolean(json, "authenticated");
+                double similarity = parseJsonDouble(json, "similarity_score");
+                String matchedUser = parseJsonString(json, "matched_user_id");
+                String message = parseJsonString(json, "message");
+                return new AuthenticationAIResult(authenticated, similarity, matchedUser, message);
+            }
+        } catch (Exception e) {
+            System.out.println("DEBUG: AI authenticate service request error: " + e.getMessage());
+        }
+        return null;
+    }
+
+    // ── AI Microservice Integration: Face Crop via InsightFace ────────────
+    /**
+     * Calls the Python AI Microservice /api/face/crop endpoint to detect and crop
+     * the face region from an image using InsightFace SCRFD detector.
+     * Returns the cropped face image, or null if the service is unreachable or no face found.
+     */
+    public static BufferedImage cropFaceViaAICropEndpoint(BufferedImage image) {
+        if (image == null) return null;
+        try {
+            byte[] imageBytes = toJpegBytes(image);
+            if (imageBytes == null) return null;
+
+            String boundary = "----CropBoundary" + System.currentTimeMillis();
+            byte[] CRLF = "\r\n".getBytes("UTF-8");
+            byte[] DASHDASH = "--".getBytes("UTF-8");
+
+            java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
+            body.write(DASHDASH); body.write(boundary.getBytes("UTF-8")); body.write(CRLF);
+            body.write("Content-Disposition: form-data; name=\"file\"; filename=\"image.jpg\"".getBytes("UTF-8")); body.write(CRLF);
+            body.write("Content-Type: image/jpeg".getBytes("UTF-8")); body.write(CRLF); body.write(CRLF);
+            body.write(imageBytes); body.write(CRLF);
+            body.write(DASHDASH); body.write(boundary.getBytes("UTF-8")); body.write(DASHDASH); body.write(CRLF);
+
+            byte[] bodyBytes = body.toByteArray();
+            String url = "http://localhost:5001/api/face/crop";
+            java.net.URL targetUrl = java.net.URI.create(url).toURL();
+            java.net.HttpURLConnection conn = (java.net.HttpURLConnection) targetUrl.openConnection();
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(15000);
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+            conn.setRequestProperty("Content-Length", String.valueOf(bodyBytes.length));
+
+            try (java.io.OutputStream os = conn.getOutputStream()) {
+                os.write(bodyBytes);
+                os.flush();
+            }
+
+            int code = conn.getResponseCode();
+            System.out.println("DEBUG: /api/face/crop HTTP status = " + code);
+
+            java.io.InputStream responseStream = (code == 200) ? conn.getInputStream() : conn.getErrorStream();
+            String json = "";
+            if (responseStream != null) {
+                try (java.io.BufferedReader br = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(responseStream, "UTF-8"))) {
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line);
+                    json = sb.toString();
+                }
+            }
+
+            if (code == 200 && json.contains("\"cropped_image_base64\"")) {
+                int idx = json.indexOf("\"cropped_image_base64\":\"");
+                if (idx != -1) {
+                    int start = idx + "\"cropped_image_base64\":\"".length();
+                    int end = json.indexOf("\"", start);
+                    if (end != -1) {
+                        String b64 = json.substring(start, end);
+                        byte[] bytes = java.util.Base64.getDecoder().decode(b64);
+                        return ImageIO.read(new java.io.ByteArrayInputStream(bytes));
+                    }
+                }
+            }
+        } catch (Exception e) {
+            System.out.println("DEBUG: AI face/crop service request error: " + e.getMessage());
+        }
+        return null;
+    }
+
+    // ── AI Microservice Integration: Health Check ─────────────────────────
+    /**
+     * Checks if the AI microservice (port 5001) is running and healthy.
+     */
+    public static boolean isAIServiceHealthy() {
+        try {
+            String url = "http://localhost:5001/health";
+            java.net.URL targetUrl = java.net.URI.create(url).toURL();
+            java.net.HttpURLConnection conn = (java.net.HttpURLConnection) targetUrl.openConnection();
+            conn.setConnectTimeout(2000);
+            conn.setReadTimeout(3000);
+            conn.setRequestMethod("GET");
+            int code = conn.getResponseCode();
+            return code == 200;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    // ── JSON Parsing Helpers ──────────────────────────────────────────────
+    private static double parseJsonDouble(String json, String key) {
+        try {
+            String searchKey = "\"" + key + "\":";
+            int idx = json.indexOf(searchKey);
+            if (idx == -1) return 0.0;
+            int start = idx + searchKey.length();
+            // Skip whitespace
+            while (start < json.length() && json.charAt(start) == ' ') start++;
+            int end = start;
+            while (end < json.length() && (Character.isDigit(json.charAt(end)) || json.charAt(end) == '.' || json.charAt(end) == '-')) end++;
+            return Double.parseDouble(json.substring(start, end).trim());
+        } catch (Exception e) {
+            return 0.0;
+        }
+    }
+
+    private static boolean parseJsonBoolean(String json, String key) {
+        try {
+            String searchKey = "\"" + key + "\":";
+            int idx = json.indexOf(searchKey);
+            if (idx == -1) return false;
+            int start = idx + searchKey.length();
+            while (start < json.length() && json.charAt(start) == ' ') start++;
+            return json.substring(start).startsWith("true");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static String parseJsonString(String json, String key) {
+        try {
+            String searchKey = "\"" + key + "\":";
+            int idx = json.indexOf(searchKey);
+            if (idx == -1) return "";
+            int start = idx + searchKey.length();
+            while (start < json.length() && json.charAt(start) == ' ') start++;
+            if (start < json.length() && json.charAt(start) == '"') {
+                start++;
+                int end = json.indexOf("\"", start);
+                if (end != -1) return json.substring(start, end);
+            }
+            if (json.substring(start).startsWith("null")) return "";
+            int end = start;
+            while (end < json.length() && json.charAt(end) != ',' && json.charAt(end) != '}') end++;
+            return json.substring(start, end).trim();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    // ── AI Result Data Classes ────────────────────────────────────────────
+    public static final class LivenessAIResult {
+        public final boolean isLive;
+        public final double livenessScore;
+        public final double sharpnessScore;
+        public final double contrastScore;
+        public final boolean faceDetected;
+        public final String message;
+
+        public LivenessAIResult(boolean isLive, double livenessScore, double sharpnessScore,
+                double contrastScore, boolean faceDetected, String message) {
+            this.isLive = isLive;
+            this.livenessScore = livenessScore;
+            this.sharpnessScore = sharpnessScore;
+            this.contrastScore = contrastScore;
+            this.faceDetected = faceDetected;
+            this.message = message;
+        }
+    }
+
+    public static final class AuthenticationAIResult {
+        public final boolean authenticated;
+        public final double similarityScore;
+        public final String matchedUserId;
+        public final String message;
+
+        public AuthenticationAIResult(boolean authenticated, double similarityScore,
+                String matchedUserId, String message) {
+            this.authenticated = authenticated;
+            this.similarityScore = similarityScore;
+            this.matchedUserId = matchedUserId;
+            this.message = message;
+        }
+    }
+
+    public static boolean registerFaceWithAIService(String userId, BufferedImage faceImage) {
+        if (userId == null || faceImage == null) {
+            return false;
+        }
+        try {
+            File tempFile = File.createTempFile("face_register_", ".jpg");
+            tempFile.deleteOnExit();
+            ImageIO.write(faceImage, "jpg", tempFile);
+
+            String url = "http://localhost:5001/api/face/register";
+            String boundary = "---" + System.currentTimeMillis();
+            java.net.URL targetUrl = java.net.URI.create(url).toURL();
+            java.net.HttpURLConnection conn = (java.net.HttpURLConnection) targetUrl.openConnection();
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(10000);
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+
+            try (java.io.OutputStream os = conn.getOutputStream();
+                    java.io.PrintWriter writer = new java.io.PrintWriter(new java.io.OutputStreamWriter(os, "UTF-8"),
+                            true)) {
+
+                writer.append("--").append(boundary).append("\r\n");
+                writer.append("Content-Disposition: form-data; name=\"user_id\"\r\n\r\n");
+                writer.append(userId).append("\r\n");
+                writer.flush();
+
+                writer.append("--").append(boundary).append("\r\n");
+                writer.append("Content-Disposition: form-data; name=\"file\"; filename=\"face.jpg\"\r\n");
+                writer.append("Content-Type: image/jpeg\r\n\r\n");
+                writer.flush();
+
+                java.nio.file.Files.copy(tempFile.toPath(), os);
+                os.flush();
+
+                writer.append("\r\n");
+                writer.append("--").append(boundary).append("--\r\n");
+                writer.flush();
+            }
+
+            int code = conn.getResponseCode();
+            System.out.println("DEBUG: AI Microservice Registration HTTP Response Code: " + code);
+            return code == 200;
+        } catch (Exception e) {
+            System.out.println("WARNING: Failed to register face with AI microservice: " + e.getMessage());
+            return false;
         }
     }
 

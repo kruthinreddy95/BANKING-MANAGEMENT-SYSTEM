@@ -2,6 +2,7 @@ package bank.ui;
 
 import bank.service.BankingServicePortalService;
 import bank.service.BankingServicePortalService.ActiveService;
+import bank.service.BankingServicePortalService.PersonalizedOffer;
 import bank.service.BankingServicePortalService.ServiceDefinition;
 import bank.service.BankingServicePortalService.ServiceRequest;
 
@@ -20,6 +21,7 @@ public class BankingServicesFrame extends JFrame {
     private final DefaultTableModel catalogModel;
     private final DefaultTableModel requestsModel;
     private final DefaultTableModel activeModel;
+    private JPanel rootPanel;
 
     public BankingServicesFrame(String userId) {
         this(userId, null);
@@ -43,28 +45,6 @@ public class BankingServicesFrame extends JFrame {
             });
         }
 
-        JPanel root = new JPanel(new BorderLayout(10, 10));
-        root.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
-
-        JPanel topPanel = new JPanel(new BorderLayout());
-        JLabel heading = new JLabel("Apply for Modern Banking Services");
-        heading.setFont(new Font("SansSerif", Font.BOLD, 20));
-        topPanel.add(heading, BorderLayout.WEST);
-
-        JButton backButton = new JButton("Back");
-        backButton.addActionListener(e -> {
-            if (BankingServicesFrame.this.previousFrame != null) {
-                BankingServicesFrame.this.previousFrame.setVisible(true);
-            }
-            dispose();
-        });
-        JPanel backPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
-        backPanel.add(backButton);
-        topPanel.add(backPanel, BorderLayout.EAST);
-        root.add(topPanel, BorderLayout.NORTH);
-
-        JTabbedPane tabs = new JTabbedPane();
-
         String[] catalogColumns = {"Service Code", "Service Name", "Description", "Status"};
         catalogModel = new DefaultTableModel(catalogColumns, 0) {
             @Override
@@ -72,29 +52,6 @@ public class BankingServicesFrame extends JFrame {
                 return false;
             }
         };
-        JTable catalogTable = new JTable(catalogModel);
-        catalogTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-        catalogTable.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
-        catalogTable.getColumnModel().getColumn(0).setPreferredWidth(160);
-        catalogTable.getColumnModel().getColumn(1).setPreferredWidth(230);
-        catalogTable.getColumnModel().getColumn(2).setPreferredWidth(550);
-        catalogTable.getColumnModel().getColumn(3).setPreferredWidth(120);
-
-        JPanel catalogPanel = new JPanel(new BorderLayout(8, 8));
-        catalogPanel.add(new JScrollPane(catalogTable), BorderLayout.CENTER);
-
-        JButton applyButton = new JButton("Apply for Selected Service");
-        applyButton.addActionListener(e -> applyForService(catalogTable));
-
-        JButton refreshCatalogButton = new JButton("Refresh Catalog");
-        refreshCatalogButton.addActionListener(e -> loadCatalog());
-
-        JPanel catalogActions = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        catalogActions.add(applyButton);
-        catalogActions.add(refreshCatalogButton);
-        catalogPanel.add(catalogActions, BorderLayout.NORTH);
-
-        tabs.add("Available Services", catalogPanel);
 
         String[] requestColumns = {
             "Request ID", "Service", "Details", "Status", "Requested At", "Processed At", "Admin Remarks"
@@ -105,8 +62,100 @@ public class BankingServicesFrame extends JFrame {
                 return false;
             }
         };
+
+        String[] activeColumns = {"Service", "Metadata", "Activated At", "Status"};
+        activeModel = new DefaultTableModel(activeColumns, 0) {
+            @Override
+            public boolean isCellEditable(int row, int column) {
+                return false;
+            }
+        };
+
+        rootPanel = buildRootPanel();
+        add(rootPanel);
+
+        loadCatalog();
+        loadRequests();
+        loadActiveServices();
+    }
+
+    public JPanel getRootPanel() {
+        return rootPanel;
+    }
+
+    private JPanel buildRootPanel() {
+        JPanel root = new JPanel(new BorderLayout(16, 16));
+        root.setBorder(BorderFactory.createEmptyBorder(16, 16, 16, 16));
+        root.setBackground(Theme.COLOR_BG);
+
+        JPanel topPanel = new JPanel(new BorderLayout(16, 16));
+        topPanel.setOpaque(false);
+
+        JPanel titleBlock = new JPanel(new GridLayout(0, 1, 0, 4));
+        titleBlock.setOpaque(false);
+        JLabel heading = new JLabel("Digital Banking Services Catalog");
+        heading.setFont(Theme.FONT_TITLE);
+        heading.setForeground(Theme.COLOR_TEXT_PRIMARY);
+
+        JLabel subtitle = new JLabel("Explore services, submit requests, and check activated features.");
+        subtitle.setFont(Theme.FONT_BODY);
+        subtitle.setForeground(Theme.COLOR_TEXT_SECONDARY);
+        titleBlock.add(heading);
+        titleBlock.add(subtitle);
+
+        topPanel.add(titleBlock, BorderLayout.WEST);
+
+        if (previousFrame != null) {
+            JButton backButton = new JButton("Back");
+            styleSecondaryButton(backButton);
+            backButton.addActionListener(e -> {
+                previousFrame.setVisible(true);
+                dispose();
+            });
+            JPanel backPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+            backPanel.setOpaque(false);
+            backPanel.add(backButton);
+            topPanel.add(backPanel, BorderLayout.EAST);
+        }
+        root.add(topPanel, BorderLayout.NORTH);
+
+        JTabbedPane tabs = new JTabbedPane();
+        tabs.setFont(Theme.FONT_BODY_BOLD);
+
+        JTable catalogTable = new JTable(catalogModel);
+        styleTable(catalogTable);
+        catalogTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        catalogTable.getColumnModel().getColumn(0).setPreferredWidth(160);
+        catalogTable.getColumnModel().getColumn(1).setPreferredWidth(230);
+        catalogTable.getColumnModel().getColumn(2).setPreferredWidth(550);
+        catalogTable.getColumnModel().getColumn(3).setPreferredWidth(120);
+
+        JPanel catalogPanel = new JPanel(new BorderLayout(8, 8));
+        catalogPanel.setOpaque(false);
+        JScrollPane catalogScroll = new JScrollPane(catalogTable);
+        catalogScroll.getViewport().setBackground(Theme.COLOR_SURFACE);
+        catalogScroll.setBorder(BorderFactory.createLineBorder(Theme.COLOR_BORDER, 1));
+        catalogPanel.add(catalogScroll, BorderLayout.CENTER);
+
+        JButton applyButton = new JButton("Apply for Selected Service");
+        stylePrimaryButton(applyButton);
+        applyButton.addActionListener(e -> applyForService(catalogTable));
+
+        JButton refreshCatalogButton = new JButton("Refresh Catalog");
+        styleSecondaryButton(refreshCatalogButton);
+        refreshCatalogButton.addActionListener(e -> loadCatalog());
+
+        JPanel catalogActions = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        catalogActions.setOpaque(false);
+        catalogActions.add(applyButton);
+        catalogActions.add(refreshCatalogButton);
+        catalogPanel.add(catalogActions, BorderLayout.NORTH);
+
+        tabs.add("Personalized Offers", createPersonalizedOffersPanel());
+        tabs.add("Available Services", catalogPanel);
+
         JTable requestsTable = new JTable(requestsModel);
-        requestsTable.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
+        styleTable(requestsTable);
         requestsTable.getColumnModel().getColumn(0).setPreferredWidth(90);
         requestsTable.getColumnModel().getColumn(1).setPreferredWidth(180);
         requestsTable.getColumnModel().getColumn(2).setPreferredWidth(300);
@@ -116,62 +165,52 @@ public class BankingServicesFrame extends JFrame {
         requestsTable.getColumnModel().getColumn(6).setPreferredWidth(250);
 
         JPanel requestPanel = new JPanel(new BorderLayout(8, 8));
-        requestPanel.add(new JScrollPane(requestsTable), BorderLayout.CENTER);
+        requestPanel.setOpaque(false);
+        JScrollPane requestScroll = new JScrollPane(requestsTable);
+        requestScroll.getViewport().setBackground(Theme.COLOR_SURFACE);
+        requestScroll.setBorder(BorderFactory.createLineBorder(Theme.COLOR_BORDER, 1));
+        requestPanel.add(requestScroll, BorderLayout.CENTER);
 
         JButton refreshRequestsButton = new JButton("Refresh My Requests");
+        styleSecondaryButton(refreshRequestsButton);
         refreshRequestsButton.addActionListener(e -> loadRequests());
         JPanel requestActions = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        requestActions.setOpaque(false);
         requestActions.add(refreshRequestsButton);
         requestPanel.add(requestActions, BorderLayout.NORTH);
 
         tabs.add("My Requests", requestPanel);
 
-        String[] activeColumns = {"Service", "Metadata", "Activated At", "Status"};
-        activeModel = new DefaultTableModel(activeColumns, 0) {
-            @Override
-            public boolean isCellEditable(int row, int column) {
-                return false;
-            }
-        };
         JTable activeTable = new JTable(activeModel);
-        activeTable.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
+        styleTable(activeTable);
         activeTable.getColumnModel().getColumn(0).setPreferredWidth(230);
         activeTable.getColumnModel().getColumn(1).setPreferredWidth(560);
         activeTable.getColumnModel().getColumn(2).setPreferredWidth(180);
         activeTable.getColumnModel().getColumn(3).setPreferredWidth(120);
 
         JPanel activePanel = new JPanel(new BorderLayout(8, 8));
-        activePanel.add(new JScrollPane(activeTable), BorderLayout.CENTER);
+        activePanel.setOpaque(false);
+        JScrollPane activeScroll = new JScrollPane(activeTable);
+        activeScroll.getViewport().setBackground(Theme.COLOR_SURFACE);
+        activeScroll.setBorder(BorderFactory.createLineBorder(Theme.COLOR_BORDER, 1));
+        activePanel.add(activeScroll, BorderLayout.CENTER);
 
         JButton refreshActiveButton = new JButton("Refresh Active Services");
+        styleSecondaryButton(refreshActiveButton);
         refreshActiveButton.addActionListener(e -> loadActiveServices());
         JPanel activeActions = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        activeActions.setOpaque(false);
         activeActions.add(refreshActiveButton);
         activePanel.add(activeActions, BorderLayout.NORTH);
 
         tabs.add("Active Services", activePanel);
 
         root.add(tabs, BorderLayout.CENTER);
-
-        JButton closeButton = new JButton("Back");
-        closeButton.addActionListener(e -> {
-            if (BankingServicesFrame.this.previousFrame != null) {
-                BankingServicesFrame.this.previousFrame.setVisible(true);
-            }
-            dispose();
-        });
-        JPanel footer = new JPanel(new FlowLayout(FlowLayout.RIGHT));
-        footer.add(closeButton);
-        root.add(footer, BorderLayout.SOUTH);
-
-        add(root);
-
-        loadCatalog();
-        loadRequests();
-        loadActiveServices();
+        return root;
     }
 
     private void loadCatalog() {
+        if (catalogModel == null) return;
         catalogModel.setRowCount(0);
         List<ServiceDefinition> services = BankingServicePortalService.getServiceCatalog();
         for (ServiceDefinition service : services) {
@@ -214,7 +253,7 @@ public class BankingServicesFrame extends JFrame {
 
         if ("LOCKER_FACILITY".equalsIgnoreCase(serviceCode)) {
             JComboBox<String> lockerType = new JComboBox<>(new String[] {"SMALL", "MEDIUM", "LARGE"});
-            JLabel chargeInfo = new JLabel("SMALL: Rs 1500/year | MEDIUM: Rs 3000/year | LARGE: Rs 5000/year");
+            JLabel chargeInfo = new JLabel("SMALL: ₹1500/year | MEDIUM: ₹3000/year | LARGE: ₹5000/year");
             message = new Object[] {
                 "Service:", serviceName,
                 "Select Locker Type:", lockerType,
@@ -272,6 +311,7 @@ public class BankingServicesFrame extends JFrame {
     }
 
     private void loadRequests() {
+        if (requestsModel == null) return;
         requestsModel.setRowCount(0);
         try {
             List<ServiceRequest> requests = BankingServicePortalService.getRequestsByUser(userId);
@@ -292,6 +332,7 @@ public class BankingServicesFrame extends JFrame {
     }
 
     private void loadActiveServices() {
+        if (activeModel == null) return;
         activeModel.setRowCount(0);
         try {
             List<ActiveService> activeServices = BankingServicePortalService.getActiveServicesForUser(userId);
@@ -310,5 +351,136 @@ public class BankingServicesFrame extends JFrame {
 
     private String safe(String value) {
         return value == null || value.trim().isEmpty() ? "-" : value;
+    }
+
+    private JPanel createPersonalizedOffersPanel() {
+        JPanel panel = new JPanel(new BorderLayout(12, 12));
+        panel.setOpaque(false);
+
+        JPanel headerPanel = new JPanel(new BorderLayout(8, 8));
+        headerPanel.setOpaque(false);
+        headerPanel.setBorder(BorderFactory.createEmptyBorder(8, 4, 8, 4));
+
+        JLabel infoLabel = new JLabel("Curated banking benefits and pre-approved offers based on your profile & balances.");
+        infoLabel.setFont(Theme.FONT_BODY);
+        infoLabel.setForeground(Theme.COLOR_TEXT_SECONDARY);
+        headerPanel.add(infoLabel, BorderLayout.WEST);
+
+        JButton refreshOffersBtn = new JButton("Refresh Recommendations");
+        styleSecondaryButton(refreshOffersBtn);
+        headerPanel.add(refreshOffersBtn, BorderLayout.EAST);
+
+        panel.add(headerPanel, BorderLayout.NORTH);
+
+        JPanel cardsContainer = new JPanel();
+        cardsContainer.setLayout(new BoxLayout(cardsContainer, BoxLayout.Y_AXIS));
+        cardsContainer.setOpaque(false);
+
+        Runnable populateCards = () -> {
+            cardsContainer.removeAll();
+            List<PersonalizedOffer> offers = BankingServicePortalService.getPersonalizedOffersForUser(userId);
+            if (offers.isEmpty()) {
+                JLabel emptyLabel = new JLabel("No personalized offers currently available for your account tier.");
+                emptyLabel.setFont(Theme.FONT_BODY);
+                emptyLabel.setForeground(Theme.COLOR_TEXT_SECONDARY);
+                cardsContainer.add(emptyLabel);
+            } else {
+                for (PersonalizedOffer offer : offers) {
+                    JPanel card = new JPanel(new BorderLayout(12, 8));
+                    Theme.styleCard(card);
+                    card.setMaximumSize(new Dimension(Integer.MAX_VALUE, 110));
+                    card.setBorder(BorderFactory.createCompoundBorder(
+                        BorderFactory.createLineBorder(Theme.COLOR_BORDER, 1),
+                        BorderFactory.createEmptyBorder(12, 16, 12, 16)
+                    ));
+
+                    JPanel left = new JPanel(new GridLayout(0, 1, 0, 4));
+                    left.setOpaque(false);
+
+                    JPanel titleRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+                    titleRow.setOpaque(false);
+
+                    JLabel badgeLabel = new JLabel(offer.badge != null ? offer.badge.toUpperCase() : "RECOMMENDED");
+                    badgeLabel.setFont(Theme.FONT_SMALL);
+                    badgeLabel.setForeground(Theme.COLOR_BRAND);
+
+                    JLabel titleLabel = new JLabel(offer.title);
+                    titleLabel.setFont(Theme.FONT_HEADING);
+                    titleLabel.setForeground(Theme.COLOR_TEXT_PRIMARY);
+
+                    titleRow.add(badgeLabel);
+                    titleRow.add(new JLabel("•"));
+                    titleRow.add(titleLabel);
+
+                    JLabel descLabel = new JLabel(offer.description);
+                    descLabel.setFont(Theme.FONT_BODY);
+                    descLabel.setForeground(Theme.COLOR_TEXT_SECONDARY);
+
+                    JLabel benefitLabel = new JLabel("Benefit: " + offer.benefit);
+                    benefitLabel.setFont(Theme.FONT_BODY_BOLD);
+                    benefitLabel.setForeground(Theme.COLOR_BRAND);
+
+                    left.add(titleRow);
+                    left.add(descLabel);
+                    left.add(benefitLabel);
+
+                    JPanel right = new JPanel(new GridBagLayout());
+                    right.setOpaque(false);
+
+                    JButton actionBtn = new JButton(offer.recommendedAction != null ? offer.recommendedAction : "Apply Now");
+                    stylePrimaryButton(actionBtn);
+                    actionBtn.addActionListener(e -> {
+                        String details = JOptionPane.showInputDialog(
+                            this,
+                            "Confirm activation for: " + offer.title + "\nBenefit: " + offer.benefit + "\n\nAdditional instructions (optional):",
+                            "Claim Personalized Offer",
+                            JOptionPane.QUESTION_MESSAGE
+                        );
+                        if (details == null) return;
+                        try {
+                            String fullDetails = "Personalized Offer: " + offer.title + " | " + offer.benefit + (details.trim().isEmpty() ? "" : " | " + details.trim());
+                            BankingServicePortalService.submitServiceRequest(userId, offer.targetServiceCode, fullDetails);
+                            JOptionPane.showMessageDialog(this, "Personalized service request submitted successfully!\nOur team will provision your offer immediately.");
+                            loadRequests();
+                            loadActiveServices();
+                        } catch (Exception ex) {
+                            JOptionPane.showMessageDialog(this, "Error claiming offer: " + ex.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
+                        }
+                    });
+
+                    right.add(actionBtn);
+
+                    card.add(left, BorderLayout.CENTER);
+                    card.add(right, BorderLayout.EAST);
+
+                    cardsContainer.add(card);
+                    cardsContainer.add(Box.createRigidArea(new Dimension(0, 10)));
+                }
+            }
+            cardsContainer.revalidate();
+            cardsContainer.repaint();
+        };
+
+        refreshOffersBtn.addActionListener(e -> populateCards.run());
+        populateCards.run();
+
+        JScrollPane scrollPane = new JScrollPane(cardsContainer);
+        scrollPane.getViewport().setBackground(Theme.COLOR_BG);
+        scrollPane.setBorder(BorderFactory.createEmptyBorder());
+        panel.add(scrollPane, BorderLayout.CENTER);
+
+        return panel;
+    }
+
+    private void stylePrimaryButton(JButton btn) {
+        Theme.stylePrimaryButton(btn);
+    }
+
+    private void styleSecondaryButton(JButton btn) {
+        Theme.styleSecondaryButton(btn);
+    }
+
+    private void styleTable(JTable table) {
+        Theme.styleTable(table);
     }
 }

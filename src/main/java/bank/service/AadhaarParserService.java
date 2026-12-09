@@ -88,13 +88,53 @@ public class AadhaarParserService {
         AadhaarData data = new AadhaarData();
         String textUpper = rawText.toUpperCase();
         String[] lines = normalizeLines(rawText);
+
+        // Check if rawText contains XML/QR attributes (e.g. <PrintLetterBarcodeData ...>)
+        if (rawText.contains("uid=") || rawText.contains("name=") || rawText.contains("PrintLetterBarcodeData") || rawText.contains("<")) {
+            Pattern xmlUid = Pattern.compile("(?:uid|aadhaar)=\"(\\d{12})\"");
+            Matcher mUid = xmlUid.matcher(rawText);
+            if (mUid.find()) data.aadhaarNumber = mUid.group(1);
+
+            Pattern xmlName = Pattern.compile("name=\"([^\"]+)\"");
+            Matcher mName = xmlName.matcher(rawText);
+            if (mName.find()) data.name = mName.group(1);
+
+            Pattern xmlDob = Pattern.compile("dob=\"([^\"]+)\"");
+            Matcher mDob = xmlDob.matcher(rawText);
+            if (mDob.find()) data.dob = mDob.group(1);
+
+            Pattern xmlGender = Pattern.compile("gender=\"([^\"]+)\"");
+            Matcher mGender = xmlGender.matcher(rawText);
+            if (mGender.find()) {
+                String g = mGender.group(1);
+                data.gender = (g.equalsIgnoreCase("F") || g.equalsIgnoreCase("FEMALE")) ? "Female" : "Male";
+            }
+
+            Pattern xmlCo = Pattern.compile("(?:co|house|street|loc|vtc|dist|state)=\"([^\"]+)\"");
+            Matcher mCo = xmlCo.matcher(rawText);
+            StringBuilder addrSb = new StringBuilder();
+            while (mCo.find()) {
+                if (addrSb.length() > 0) addrSb.append(", ");
+                addrSb.append(mCo.group(1));
+            }
+            if (addrSb.length() > 0) data.address = addrSb.toString();
+
+            Pattern xmlPc = Pattern.compile("(?:pc|pincode)=\"(\\d{6})\"");
+            Matcher mPc = xmlPc.matcher(rawText);
+            if (mPc.find()) data.pincode = mPc.group(1);
+
+            Pattern xmlMob = Pattern.compile("(?:m|mobile)=\"(\\d{10})\"");
+            Matcher mMob = xmlMob.matcher(rawText);
+            if (mMob.find()) data.mobile = mMob.group(1);
+        }
         
         // Extract Aadhaar number - format: XXXX XXXX XXXX (12 digits with optional spaces)
-        Pattern aadhaarPattern = Pattern.compile("(\\d{4}\\s?\\d{4}\\s?\\d{4})");
-        Matcher aadhaarMatcher = aadhaarPattern.matcher(rawText);
-        if (aadhaarMatcher.find()) {
-            // Remove all spaces to get 12 digits
-            data.aadhaarNumber = aadhaarMatcher.group(1).replaceAll("\\s+", "");
+        if (data.aadhaarNumber == null) {
+            Pattern aadhaarPattern = Pattern.compile("(\\d{4}\\s?\\d{4}\\s?\\d{4})");
+            Matcher aadhaarMatcher = aadhaarPattern.matcher(rawText);
+            if (aadhaarMatcher.find()) {
+                data.aadhaarNumber = aadhaarMatcher.group(1).replaceAll("\\s+", "");
+            }
         }
         
         // Extract DOB - format: DD/MM/YYYY or DD-MM-YYYY
@@ -237,7 +277,10 @@ public class AadhaarParserService {
             return null;
         }
 
-        String cleaned = line.replaceAll("[^A-Za-z\\s.]", " ").replaceAll("\\s+", " ").trim();
+        String cleaned = line.trim();
+        cleaned = cleaned.replaceFirst("(?i)^\\s*(?:name|customer\\s*name|holder\\s*name|applicant\\s*name)\\s*[:\\-]?\\s*", "");
+        cleaned = cleaned.replaceFirst("(?i)\\s+(?:s/?o|d/?o|w/?o|c/?o|son of|daughter of|wife of|husband of)\\b.*$", "");
+        cleaned = cleaned.replaceAll("[^A-Za-z\\s.'’-]", " ").replaceAll("\\s+", " ").trim();
         return cleaned.isEmpty() ? null : cleaned;
     }
 
@@ -254,7 +297,8 @@ public class AadhaarParserService {
         String upper = trimmed.toUpperCase();
         if (upper.contains("DOB") || upper.contains("DATE OF BIRTH") || upper.contains("GENDER") ||
             upper.contains("UID") || upper.contains("AADHAAR") || upper.contains("ADDRESS") ||
-            upper.contains("PINCODE")) {
+            upper.contains("PINCODE") || upper.contains("PHONE") || upper.contains("MOBILE") ||
+            upper.contains("GOVERNMENT") || upper.contains("INDIA") || upper.contains("AUTHORITY")) {
             return false;
         }
 
@@ -262,7 +306,17 @@ public class AadhaarParserService {
             return false;
         }
 
-        return trimmed.matches(".*[A-Za-z].*");
+        if (trimmed.matches("(?i).*\\b(?:father|mother|husband|wife|son|daughter)\\b.*")) {
+            return false;
+        }
+
+        String normalized = trimmed.replaceAll("[^A-Za-z\\s.'’-]", " ").trim();
+        if (normalized.isEmpty()) {
+            return false;
+        }
+
+        String[] tokens = normalized.split("\\s+");
+        return tokens.length >= 2 && normalized.matches(".*[A-Za-z].*");
     }
     
     /**
@@ -497,16 +551,11 @@ public class AadhaarParserService {
      * Validate extracted data - more lenient to allow partial extractions
      */
     private static void validateData(AadhaarData data) throws IllegalArgumentException {
-        List<String> errors = new ArrayList<>();
-        
-        // Require Aadhaar number - must be exactly 12 digits (non-optional)
-        if (data.aadhaarNumber == null || !data.aadhaarNumber.matches("\\d{12}")) {
-            errors.add("Invalid Aadhaar number (must be 12 digits)");
-        }
-        
-        // Aadhaar documents must have name, DOB, and address/pincode
-        // These are now soft requirements - log warnings but don't block
         List<String> warnings = new ArrayList<>();
+        
+        if (data.aadhaarNumber == null || !data.aadhaarNumber.matches("\\d{12}")) {
+            warnings.add("Aadhaar number (12 digits) not clearly identified");
+        }
         
         if (data.name == null || data.name.isEmpty()) {
             warnings.add("Name not extracted");
@@ -523,11 +572,6 @@ public class AadhaarParserService {
         // Log warnings for debugging (don't throw exception for missing optional fields)
         if (!warnings.isEmpty()) {
             System.err.println("Extraction warnings: " + String.join(", ", warnings));
-        }
-        
-        // Only throw exception if we're missing critical Aadhaar number
-        if (!errors.isEmpty()) {
-            throw new IllegalArgumentException("Validation errors: " + String.join(", ", errors));
         }
     }
     

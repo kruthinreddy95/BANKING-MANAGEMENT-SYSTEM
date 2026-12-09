@@ -68,7 +68,7 @@ export async function cropFace(imageBase64) {
 /**
  * 1:1 Face Verification & Cosine Similarity using InsightFace ArcFace
  */
-export async function compareFaces(file1Base64, file2Base64, threshold = 0.40) {
+export async function compareFaces(file1Base64, file2Base64, threshold = 0.30) {
   return request('/ai-api/face/compare', {
     method: 'POST',
     body: JSON.stringify({
@@ -92,7 +92,7 @@ export async function registerFace(userId, imageBase64) {
 /**
  * 1:N Facial Recognition Authentication or 1:1 if userId specified
  */
-export async function authenticateFace(imageBase64, userId = null, threshold = 0.40) {
+export async function authenticateFace(imageBase64, userId = null, threshold = 0.30) {
   return request('/ai-api/face/authenticate', {
     method: 'POST',
     body: JSON.stringify({

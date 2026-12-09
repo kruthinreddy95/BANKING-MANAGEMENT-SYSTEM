@@ -16,6 +16,7 @@ public class BorrowMenuFrame extends JFrame {
     private final String userId;
     private final JFrame previousFrame;
     private final DefaultTableModel loanHistoryModel;
+    private JPanel rootPanel;
 
     public BorrowMenuFrame(String userId) {
         this(userId, null);
@@ -24,8 +25,8 @@ public class BorrowMenuFrame extends JFrame {
     public BorrowMenuFrame(String userId, JFrame previousFrame) {
         this.userId = userId;
         this.previousFrame = previousFrame;
-        setTitle("Borrow Menu");
-        setSize(980, 560);
+        setTitle("Borrow & Credit Line");
+        setSize(1040, 620);
         setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
         setLocationRelativeTo(null);
 
@@ -38,41 +39,6 @@ public class BorrowMenuFrame extends JFrame {
             });
         }
 
-        JPanel mainPanel = new JPanel(new BorderLayout(10, 10));
-        mainPanel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
-
-        JPanel topPanel = new JPanel(new BorderLayout());
-        JLabel heading = new JLabel("Borrow Menu");
-        heading.setFont(new Font("SansSerif", Font.BOLD, 18));
-        topPanel.add(heading, BorderLayout.WEST);
-
-        JButton backButton = new JButton("Back");
-        backButton.addActionListener(e -> {
-            if (BorrowMenuFrame.this.previousFrame != null) {
-                BorrowMenuFrame.this.previousFrame.setVisible(true);
-            }
-            dispose();
-        });
-        JPanel backPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
-        backPanel.add(backButton);
-        topPanel.add(backPanel, BorderLayout.EAST);
-
-        JPanel loanButtonsPanel = new JPanel(new GridLayout(2, 3, 8, 8));
-        addLoanButton(loanButtonsPanel, "Personal Loan");
-        addLoanButton(loanButtonsPanel, "Car Loan");
-        addLoanButton(loanButtonsPanel, "Home Loan");
-        addLoanButton(loanButtonsPanel, "Education Loan");
-        addLoanButton(loanButtonsPanel, "Agriculture Loan");
-
-        JButton refreshButton = new JButton("Refresh My Applications");
-        refreshButton.addActionListener(e -> loadLoanHistory());
-        loanButtonsPanel.add(refreshButton);
-
-        JPanel northPanel = new JPanel(new BorderLayout(8, 8));
-        northPanel.add(topPanel, BorderLayout.NORTH);
-        northPanel.add(loanButtonsPanel, BorderLayout.SOUTH);
-        mainPanel.add(northPanel, BorderLayout.NORTH);
-
         String[] columns = {
             "Loan ID", "Type", "Amount", "Tenure (Months)",
             "Interest %", "Document", "Purpose", "Status", "Requested At", "Processed At", "Remarks"
@@ -84,8 +50,71 @@ public class BorrowMenuFrame extends JFrame {
             }
         };
 
+        rootPanel = buildRootPanel();
+        add(rootPanel);
+        loadLoanHistory();
+    }
+
+    public JPanel getRootPanel() {
+        return rootPanel;
+    }
+
+    private JPanel buildRootPanel() {
+        JPanel mainPanel = new JPanel(new BorderLayout(16, 16));
+        mainPanel.setBorder(BorderFactory.createEmptyBorder(16, 16, 16, 16));
+        mainPanel.setBackground(Theme.COLOR_BG);
+
+        JPanel topPanel = new JPanel(new BorderLayout(16, 16));
+        topPanel.setOpaque(false);
+
+        JPanel titleBlock = new JPanel(new GridLayout(0, 1, 0, 4));
+        titleBlock.setOpaque(false);
+        JLabel heading = new JLabel("Borrow & Credit Line");
+        heading.setFont(Theme.FONT_TITLE);
+        heading.setForeground(Theme.COLOR_TEXT_PRIMARY);
+
+        JLabel subtitle = new JLabel("Apply for personal, car, home, or education loans with instant interest calculator.");
+        subtitle.setFont(Theme.FONT_BODY);
+        subtitle.setForeground(Theme.COLOR_TEXT_SECONDARY);
+        titleBlock.add(heading);
+        titleBlock.add(subtitle);
+
+        topPanel.add(titleBlock, BorderLayout.WEST);
+
+        if (previousFrame != null) {
+            JButton backButton = new JButton("Back");
+            styleSecondaryButton(backButton);
+            backButton.addActionListener(e -> {
+                previousFrame.setVisible(true);
+                dispose();
+            });
+            JPanel backPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+            backPanel.setOpaque(false);
+            backPanel.add(backButton);
+            topPanel.add(backPanel, BorderLayout.EAST);
+        }
+
+        JPanel loanButtonsPanel = new JPanel(new GridLayout(2, 3, 10, 10));
+        loanButtonsPanel.setOpaque(false);
+        addLoanButton(loanButtonsPanel, "Personal Loan");
+        addLoanButton(loanButtonsPanel, "Car Loan");
+        addLoanButton(loanButtonsPanel, "Home Loan");
+        addLoanButton(loanButtonsPanel, "Education Loan");
+        addLoanButton(loanButtonsPanel, "Agriculture Loan");
+
+        JButton refreshButton = new JButton("Refresh Applications");
+        styleSecondaryButton(refreshButton);
+        refreshButton.addActionListener(e -> loadLoanHistory());
+        loanButtonsPanel.add(refreshButton);
+
+        JPanel northPanel = new JPanel(new BorderLayout(12, 12));
+        northPanel.setOpaque(false);
+        northPanel.add(topPanel, BorderLayout.NORTH);
+        northPanel.add(loanButtonsPanel, BorderLayout.SOUTH);
+        mainPanel.add(northPanel, BorderLayout.NORTH);
+
         JTable historyTable = new JTable(loanHistoryModel);
-        historyTable.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
+        styleTable(historyTable);
         historyTable.getColumnModel().getColumn(0).setPreferredWidth(70);
         historyTable.getColumnModel().getColumn(1).setPreferredWidth(140);
         historyTable.getColumnModel().getColumn(2).setPreferredWidth(100);
@@ -98,25 +127,17 @@ public class BorrowMenuFrame extends JFrame {
         historyTable.getColumnModel().getColumn(9).setPreferredWidth(170);
         historyTable.getColumnModel().getColumn(10).setPreferredWidth(220);
 
-        mainPanel.add(new JScrollPane(historyTable), BorderLayout.CENTER);
+        JScrollPane scrollPane = new JScrollPane(historyTable);
+        scrollPane.getViewport().setBackground(Theme.COLOR_SURFACE);
+        scrollPane.setBorder(BorderFactory.createLineBorder(Theme.COLOR_BORDER, 1));
+        mainPanel.add(scrollPane, BorderLayout.CENTER);
 
-        JButton closeButton = new JButton("Back");
-        closeButton.addActionListener(e -> {
-            if (BorrowMenuFrame.this.previousFrame != null) {
-                BorrowMenuFrame.this.previousFrame.setVisible(true);
-            }
-            dispose();
-        });
-        JPanel footer = new JPanel(new FlowLayout(FlowLayout.RIGHT));
-        footer.add(closeButton);
-        mainPanel.add(footer, BorderLayout.SOUTH);
-
-        add(mainPanel);
-        loadLoanHistory();
+        return mainPanel;
     }
 
     private void addLoanButton(JPanel panel, String loanType) {
         JButton button = new JButton(loanType);
+        stylePrimaryButton(button);
         button.addActionListener(e -> openLoanApplicationDialog(loanType));
         panel.add(button);
     }
@@ -129,6 +150,7 @@ public class BorrowMenuFrame extends JFrame {
         JLabel interestLabel = new JLabel("Estimated Interest: Enter amount");
         JLabel docLabel = new JLabel("No document selected");
         JButton uploadDocButton = new JButton("Upload Required Document");
+        styleSecondaryButton(uploadDocButton);
         final File[] selectedDoc = new File[1];
 
         amountField.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
@@ -143,19 +165,11 @@ public class BorrowMenuFrame extends JFrame {
             }
 
             @Override
-            public void insertUpdate(javax.swing.event.DocumentEvent e) {
-                refreshRate();
-            }
-
+            public void insertUpdate(javax.swing.event.DocumentEvent e) { refreshRate(); }
             @Override
-            public void removeUpdate(javax.swing.event.DocumentEvent e) {
-                refreshRate();
-            }
-
+            public void removeUpdate(javax.swing.event.DocumentEvent e) { refreshRate(); }
             @Override
-            public void changedUpdate(javax.swing.event.DocumentEvent e) {
-                refreshRate();
-            }
+            public void changedUpdate(javax.swing.event.DocumentEvent e) { refreshRate(); }
         });
 
         uploadDocButton.addActionListener(e -> {
@@ -171,7 +185,7 @@ public class BorrowMenuFrame extends JFrame {
 
         JPanel panel = new JPanel(new GridBagLayout());
         GridBagConstraints gbc = new GridBagConstraints();
-        gbc.insets = new Insets(4, 4, 4, 4);
+        gbc.insets = new Insets(6, 6, 6, 6);
         gbc.fill = GridBagConstraints.HORIZONTAL;
 
         gbc.gridx = 0; gbc.gridy = 0;
@@ -180,7 +194,7 @@ public class BorrowMenuFrame extends JFrame {
         panel.add(new JLabel(loanType), gbc);
 
         gbc.gridx = 0; gbc.gridy = 1;
-        panel.add(new JLabel("Loan Amount:"), gbc);
+        panel.add(new JLabel("Loan Amount (₹):"), gbc);
         gbc.gridx = 1;
         panel.add(amountField, gbc);
 
@@ -250,6 +264,7 @@ public class BorrowMenuFrame extends JFrame {
     }
 
     private void loadLoanHistory() {
+        if (loanHistoryModel == null) return;
         loanHistoryModel.setRowCount(0);
         try {
             List<LoanApplication> history = LoanService.getLoanHistoryForUser(userId);
@@ -275,5 +290,17 @@ public class BorrowMenuFrame extends JFrame {
 
     private String safe(String value) {
         return value == null || value.trim().isEmpty() ? "-" : value;
+    }
+
+    private void stylePrimaryButton(JButton btn) {
+        Theme.stylePrimaryButton(btn);
+    }
+
+    private void styleSecondaryButton(JButton btn) {
+        Theme.styleSecondaryButton(btn);
+    }
+
+    private void styleTable(JTable table) {
+        Theme.styleTable(table);
     }
 }

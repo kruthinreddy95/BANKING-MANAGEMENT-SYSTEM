@@ -57,13 +57,27 @@ public class LockerService {
         try (Connection conn = DatabaseConnection.getConnection()) {
             conn.setAutoCommit(false);
             try {
-                String accountNumber = lockAndGetAccountNumber(conn, userId);
+                String[] acctAndEmail = lockAndGetAccountAndEmail(conn, userId);
+                String accountNumber = acctAndEmail[0];
+                String userEmail = acctAndEmail[1];
+
                 LockerInfo existing = lockExistingLocker(conn, userId);
                 if (existing != null) {
                     throw new IllegalStateException("You already have one locker. Upgrade or downgrade your existing locker instead.");
                 }
 
+                try (PreparedStatement statusStmt = conn.prepareStatement("SELECT locker_access_disabled FROM users WHERE user_id = ? FOR UPDATE")) {
+                    statusStmt.setString(1, userId);
+                    try (ResultSet lockStatus = statusStmt.executeQuery()) {
+                        if (lockStatus.next() && lockStatus.getBoolean("locker_access_disabled")) {
+                            throw new IllegalStateException("Locker access is disabled for this account by bank administration.");
+                        }
+                    }
+                }
+
+                double currentBalance = getBalance(conn, userId);
                 debitBalance(conn, userId, annualFee, "Insufficient balance to open locker.");
+                double newBalance = currentBalance - annualFee;
 
                 String lockerNumber = String.format(Locale.ROOT, "LKR%06d", 100000 + RANDOM.nextInt(900000));
                 try (PreparedStatement insert = conn.prepareStatement(
@@ -88,6 +102,19 @@ public class LockerService {
                 );
 
                 conn.commit();
+
+                if (userEmail != null && !userEmail.trim().isEmpty() && !"N/A".equalsIgnoreCase(userEmail.trim())) {
+                    EmailService.sendDebitAlertEmailAsync(
+                        userEmail.trim(),
+                        userId,
+                        accountNumber,
+                        annualFee,
+                        newBalance,
+                        "LOCKER_OPEN",
+                        "Locker opened with " + normalizedType + " plan (Locker No: " + lockerNumber + ")"
+                    );
+                }
+
                 return getLocker(userId);
             } catch (SQLException | RuntimeException ex) {
                 conn.rollback();
@@ -105,7 +132,10 @@ public class LockerService {
         try (Connection conn = DatabaseConnection.getConnection()) {
             conn.setAutoCommit(false);
             try {
-                String accountNumber = lockAndGetAccountNumber(conn, userId);
+                String[] acctAndEmail = lockAndGetAccountAndEmail(conn, userId);
+                String accountNumber = acctAndEmail[0];
+                String userEmail = acctAndEmail[1];
+
                 LockerInfo existing = lockExistingLocker(conn, userId);
                 if (existing == null) {
                     throw new IllegalStateException("No locker found. Please open a locker first.");
@@ -114,13 +144,28 @@ public class LockerService {
                     throw new IllegalStateException("Your locker is already in " + normalizedType + " plan.");
                 }
 
+                try (PreparedStatement statusStmt = conn.prepareStatement("SELECT locker_access_disabled FROM users WHERE user_id = ? FOR UPDATE")) {
+                    statusStmt.setString(1, userId);
+                    try (ResultSet lockStatus = statusStmt.executeQuery()) {
+                        if (lockStatus.next() && lockStatus.getBoolean("locker_access_disabled")) {
+                            throw new IllegalStateException("Locker access is disabled for this account by bank administration.");
+                        }
+                    }
+                }
+
+                double currentBalance = getBalance(conn, userId);
                 double difference = newFee - existing.annualFee;
+                double newBalance = currentBalance;
+
                 if (difference > 0) {
                     debitBalance(conn, userId, difference, "Insufficient balance to upgrade locker.");
+                    newBalance = currentBalance - difference;
                 } else if (difference < 0) {
+                    double refund = Math.abs(difference);
+                    newBalance = currentBalance + refund;
                     try (PreparedStatement creditStmt = conn.prepareStatement(
                         "UPDATE users SET balance = balance + ? WHERE user_id = ?")) {
-                        creditStmt.setDouble(1, Math.abs(difference));
+                        creditStmt.setDouble(1, refund);
                         creditStmt.setString(2, userId);
                         creditStmt.executeUpdate();
                     }
@@ -148,6 +193,31 @@ public class LockerService {
                 );
 
                 conn.commit();
+
+                if (userEmail != null && !userEmail.trim().isEmpty() && !"N/A".equalsIgnoreCase(userEmail.trim())) {
+                    if (difference >= 0) {
+                        EmailService.sendDebitAlertEmailAsync(
+                            userEmail.trim(),
+                            userId,
+                            accountNumber,
+                            Math.abs(difference),
+                            newBalance,
+                            channel,
+                            remarks
+                        );
+                    } else {
+                        EmailService.sendCreditAlertEmailAsync(
+                            userEmail.trim(),
+                            userId,
+                            accountNumber,
+                            Math.abs(difference),
+                            newBalance,
+                            channel,
+                            remarks
+                        );
+                    }
+                }
+
                 return getLocker(userId);
             } catch (SQLException | RuntimeException ex) {
                 conn.rollback();
@@ -202,8 +272,8 @@ public class LockerService {
         );
     }
 
-    private static String lockAndGetAccountNumber(Connection conn, String userId) throws SQLException {
-        try (PreparedStatement stmt = conn.prepareStatement("SELECT account_number FROM users WHERE user_id = ? FOR UPDATE")) {
+    private static String[] lockAndGetAccountAndEmail(Connection conn, String userId) throws SQLException {
+        try (PreparedStatement stmt = conn.prepareStatement("SELECT account_number, email FROM users WHERE user_id = ? FOR UPDATE")) {
             stmt.setString(1, userId);
             try (ResultSet rs = stmt.executeQuery()) {
                 if (!rs.next()) {
@@ -213,7 +283,19 @@ public class LockerService {
                 if (accountNumber == null || accountNumber.trim().isEmpty()) {
                     throw new SQLException("Account number missing for locker operation.");
                 }
-                return accountNumber.trim();
+                return new String[]{accountNumber.trim(), rs.getString("email")};
+            }
+        }
+    }
+
+    private static double getBalance(Connection conn, String userId) throws SQLException {
+        try (PreparedStatement stmt = conn.prepareStatement("SELECT balance FROM users WHERE user_id = ? FOR UPDATE")) {
+            stmt.setString(1, userId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getDouble("balance");
+                }
+                return 0.0;
             }
         }
     }

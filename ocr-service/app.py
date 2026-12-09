@@ -101,7 +101,15 @@ _SKIP_NAME_WORDS = {
     "enrollment", "help", "download", "male", "female", "card", "yob", "dob",
     "birth", "father", "husband", "wife", "address", "signature", "republic",
     "dept", "ministry", "valid", "print", "issue", "date", "uid", "vid",
+    "name", "customer", "holder", "applicant", "phone", "mobile", "gender",
 }
+
+_NAME_LABEL_RE = re.compile(
+    r"(?i)\b(?:name|customer\s*name|holder\s*name|applicant\s*name)\b\s*[:\-]?\s*(.+)"
+)
+_NAME_EXCLUSION_RE = re.compile(
+    r"(?i)\b(?:aadhaar|uidai|government|india|unique\s+identification|authority|enrollment|dob|date\s+of\s+birth|gender|address|pin\s*code|pincode|phone|mobile|father|mother|husband|wife|s/?o|d/?o|w/?o|c/?o|signature)\b"
+)
 
 _ADDR_TRIGGERS = re.compile(
     r"\b(Address|C/O|S/O|W/O|D/O|Flat|No\.|Street|Road|Nagar|Colony|"
@@ -179,11 +187,55 @@ def _extract_pincode(raw: str) -> str:
     return ""
 
 
+def _strip_name_prefix(line: str) -> str:
+    value = (line or "").strip()
+    if not value:
+        return ""
+
+    match = _NAME_LABEL_RE.search(value)
+    if match:
+        value = match.group(1).strip()
+
+    value = re.sub(r"(?i)\b(?:s/?o|d/?o|w/?o|c/?o|son of|daughter of|wife of|husband of)\b.*$", "", value)
+    value = re.sub(r"\s+", " ", value).strip(" -:;,.[]()")
+    return value
+
+
+def _is_likely_name(candidate: str) -> bool:
+    if not candidate:
+        return False
+
+    clean = candidate.strip()
+    if len(clean) < 3:
+        return False
+    if re.search(r"\d", clean):
+        return False
+    if _NAME_EXCLUSION_RE.search(clean):
+        return False
+    if any(w in clean.lower() for w in _SKIP_NAME_WORDS):
+        return False
+
+    tokens = re.findall(r"[A-Za-z]+(?:[.'’-][A-Za-z]+)?", clean)
+    if len(tokens) < 2:
+        return False
+
+    normalized = re.sub(r"[^A-Za-z\s.'’-]", "", clean)
+    if not normalized.strip() or len(normalized.strip()) < 3:
+        return False
+    return True
+
+
 def _extract_name(lines: List[str], dob: str, raw: str) -> str:
     # XML attribute: name="Kruthin Reddy"
     m = re.search(r'name\s*=\s*"([^"]+)"', raw, re.IGNORECASE)
     if m:
         return m.group(1).strip()
+
+    # First, explicitly labelled names such as “Name: KRUTHIN REDDY”
+    for line in lines:
+        candidate = _strip_name_prefix(line)
+        if _is_likely_name(candidate):
+            return candidate
 
     # Find DOB line index
     dob_idx = -1
@@ -195,25 +247,17 @@ def _extract_name(lines: List[str], dob: str, raw: str) -> str:
             dob_idx = i
             break
 
-    # Prefer line immediately above DOB
+    # Prefer lines immediately above DOB
     search_end = dob_idx if dob_idx > 0 else len(lines)
     for i in range(search_end - 1, -1, -1):
-        candidate = re.sub(r"[^A-Za-z\s.]", "", lines[i]).strip()
-        if (
-            len(candidate) >= 3
-            and not any(w in candidate.lower() for w in _SKIP_NAME_WORDS)
-            and not re.search(r"\d", lines[i])
-        ):
+        candidate = _strip_name_prefix(lines[i])
+        if _is_likely_name(candidate):
             return candidate
 
     # Full scan fallback
     for line in lines:
-        candidate = re.sub(r"[^A-Za-z\s.]", "", line).strip()
-        if (
-            len(candidate) >= 4
-            and not any(w in candidate.lower() for w in _SKIP_NAME_WORDS)
-            and not re.search(r"\d", line)
-        ):
+        candidate = _strip_name_prefix(line)
+        if _is_likely_name(candidate):
             return candidate
     return ""
 

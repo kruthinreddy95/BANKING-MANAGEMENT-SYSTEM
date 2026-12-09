@@ -358,7 +358,7 @@ public class BankingServicePortalService {
     private static void activateService(Connection conn, ServiceRequest request) throws SQLException {
         // Generic service activation record used by customer portal and admin tracking.
         try (PreparedStatement mergeStmt = conn.prepareStatement(
-            "MERGE INTO active_services (user_id, account_number, service_code, service_name, metadata, activated_at, status) KEY(user_id, service_code) VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, 'ACTIVE')")) {
+            "INSERT INTO active_services (user_id, account_number, service_code, service_name, metadata, activated_at, status) VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, 'ACTIVE') ON DUPLICATE KEY UPDATE account_number = VALUES(account_number), service_name = VALUES(service_name), metadata = VALUES(metadata), activated_at = CURRENT_TIMESTAMP, status = 'ACTIVE'")) {
             mergeStmt.setString(1, request.userId);
             mergeStmt.setString(2, request.accountNumber);
             mergeStmt.setString(3, request.serviceCode);
@@ -672,6 +672,269 @@ public class BankingServicePortalService {
             }
         }
         return defaultValue;
+    }
+
+    public static class PersonalizedOffer {
+        public String id;
+        public String title;
+        public String badge;
+        public String description;
+        public String benefit;
+        public String recommendedAction;
+        public String targetServiceCode;
+        public boolean eligible;
+
+        public PersonalizedOffer(String id, String title, String badge, String description,
+                                 String benefit, String recommendedAction, String targetServiceCode, boolean eligible) {
+            this.id = id;
+            this.title = title;
+            this.badge = badge;
+            this.description = description;
+            this.benefit = benefit;
+            this.recommendedAction = recommendedAction;
+            this.targetServiceCode = targetServiceCode;
+            this.eligible = eligible;
+        }
+    }
+
+    public static List<PersonalizedOffer> getPersonalizedOffersForUser(String userId) {
+        List<PersonalizedOffer> offers = new ArrayList<>();
+        if (userId == null || userId.trim().isEmpty()) {
+            return offers;
+        }
+
+        double balance = 0.0;
+        int activeFd = 0;
+        int activeRd = 0;
+        int activeLocker = 0;
+        int activeDemat = 0;
+        int approvedLoans = 0;
+        int txnCount = 0;
+
+        try (Connection conn = DatabaseConnection.getConnection()) {
+            try (PreparedStatement uStmt = conn.prepareStatement("SELECT balance FROM users WHERE user_id = ?")) {
+                uStmt.setString(1, userId);
+                try (ResultSet rs = uStmt.executeQuery()) {
+                    if (rs.next()) {
+                        balance = rs.getDouble("balance");
+                    }
+                }
+            }
+
+            try (PreparedStatement stmt = conn.prepareStatement("SELECT COUNT(*) FROM fd_accounts WHERE user_id = ? AND status = 'ACTIVE'")) {
+                stmt.setString(1, userId);
+                try (ResultSet rs = stmt.executeQuery()) { if (rs.next()) activeFd = rs.getInt(1); }
+            }
+            try (PreparedStatement stmt = conn.prepareStatement("SELECT COUNT(*) FROM rd_accounts WHERE user_id = ? AND status = 'ACTIVE'")) {
+                stmt.setString(1, userId);
+                try (ResultSet rs = stmt.executeQuery()) { if (rs.next()) activeRd = rs.getInt(1); }
+            }
+            try (PreparedStatement stmt = conn.prepareStatement("SELECT COUNT(*) FROM lockers WHERE user_id = ?")) {
+                stmt.setString(1, userId);
+                try (ResultSet rs = stmt.executeQuery()) { if (rs.next()) activeLocker = rs.getInt(1); }
+            }
+            try (PreparedStatement stmt = conn.prepareStatement("SELECT COUNT(*) FROM demat_accounts WHERE user_id = ? AND status = 'ACTIVE'")) {
+                stmt.setString(1, userId);
+                try (ResultSet rs = stmt.executeQuery()) { if (rs.next()) activeDemat = rs.getInt(1); }
+            }
+            try (PreparedStatement stmt = conn.prepareStatement("SELECT COUNT(*) FROM loan_applications WHERE user_id = ? AND status = 'APPROVED'")) {
+                stmt.setString(1, userId);
+                try (ResultSet rs = stmt.executeQuery()) { if (rs.next()) approvedLoans = rs.getInt(1); }
+            }
+            try (PreparedStatement stmt = conn.prepareStatement("SELECT COUNT(*) FROM account_transactions WHERE from_user_id = ? OR to_user_id = ?")) {
+                stmt.setString(1, userId);
+                stmt.setString(2, userId);
+                try (ResultSet rs = stmt.executeQuery()) { if (rs.next()) txnCount = rs.getInt(1); }
+            }
+        } catch (SQLException ignored) {
+        }
+
+        // 1. High Balance Wealth Plan / Smart Fixed Deposit
+        if (balance >= 25000.0) {
+            offers.add(new PersonalizedOffer(
+                "PREMIUM_FD_RATE",
+                "High-Yield Special Fixed Deposit",
+                "PRE-APPROVED",
+                "Your balance qualifies for our premium tier interest rate of 7.65% p.a. (higher than standard savings).",
+                "Earn up to ₹" + String.format("%.0f", balance * 0.0765) + " annually with zero risk",
+                "Open Fixed Deposit",
+                "FD_ACCOUNT",
+                true
+            ));
+        } else {
+            offers.add(new PersonalizedOffer(
+                "SMART_SAVINGS_RD",
+                "Automated Monthly Savings Plan",
+                "RECOMMENDED",
+                "Build guaranteed savings by automatically allocating a small monthly portion into an interest-bearing RD.",
+                "7.10% guaranteed compound interest",
+                "Start Monthly Deposit",
+                "RD_ACCOUNT",
+                true
+            ));
+        }
+
+        // 2. Pre-Approved Credit Card / Personal Loan based on Activity
+        if (balance >= 10000.0 || txnCount >= 2) {
+            double preApprovedLoanLimit = Math.max(50000.0, balance * 3.5);
+            offers.add(new PersonalizedOffer(
+                "PRE_APPROVED_CREDIT",
+                "Signature Rewards Credit Card",
+                "PRE-QUALIFIED",
+                "Pre-approved credit line up to ₹" + String.format("%.0f", preApprovedLoanLimit) + " with complimentary airport lounge access and zero joining fee.",
+                "Zero annual fee for year 1 & 3X points on transfers",
+                "Apply for Credit Card",
+                "CREDIT_CARD",
+                true
+            ));
+        }
+
+        // 3. Demat & Wealth Advisory
+        if (activeDemat == 0) {
+            offers.add(new PersonalizedOffer(
+                "ZERO_BROKERAGE_DEMAT",
+                "Zero-Brokerage Demat & SIP Account",
+                "POPULAR",
+                "You haven't activated your digital securities account yet. Diversify surplus cash into index mutual funds and direct equities.",
+                "Zero account opening fee & automated monthly SIP",
+                "Activate Demat Account",
+                "DEMAT_ACCOUNT",
+                true
+            ));
+        } else {
+            offers.add(new PersonalizedOffer(
+                "TAX_SAVER_SIP",
+                "ELSS Tax Saver & Mutual Fund SIP",
+                "TAX SAVING",
+                "Maximize deductions under Section 80C by investing in top-performing equity-linked mutual funds.",
+                "Save up to ₹46,800 in taxes each fiscal year",
+                "Set Up Tax Saver SIP",
+                "MUTUAL_FUND_SIP",
+                true
+            ));
+        }
+
+        // 4. Secure Vault & Safety Facility
+        if (activeLocker == 0 && (balance >= 30000.0 || activeFd > 0)) {
+            offers.add(new PersonalizedOffer(
+                "SECURE_LOCKER_PRIVILEGE",
+                "Priority Vault & Locker Facility",
+                "RELATIONSHIP BENEFIT",
+                "Protect your gold, jewelry, and critical family property papers in bank-grade high security vaults with 25% waiver on annual locker rent.",
+                "Biometric vault access & 25% first-year rental discount",
+                "Reserve Vault Locker",
+                "LOCKER_FACILITY",
+                true
+            ));
+        }
+
+        // 5. Digital Safety & Cyber Shield
+        offers.add(new PersonalizedOffer(
+            "COMPREHENSIVE_CYBER_INSURANCE",
+            "Personal Digital Shield & Fraud Cover",
+            "ESSENTIAL",
+            "Complementary comprehensive coverage against unauthorized digital banking and identity theft.",
+            "Up to ₹5,00,000 complimentary cyber fraud coverage",
+            "Activate Protection",
+            "INSURANCE",
+            true
+        ));
+
+        return offers;
+    }
+
+    public static class FinancialHealthProfile {
+        public double savingsBalance;
+        public double fdHoldings;
+        public double rdHoldings;
+        public double activeLoanDebt;
+        public double totalNetWorth;
+        public int healthScore; // 0 - 100
+        public String healthTier; // Excellent, Good, Fair, Needs Attention
+        public String recommendedAction;
+        public double monthlySavingsCapacity;
+        public double emergencyFundTarget;
+        public double emergencyFundGap;
+        public List<String> financialTips = new ArrayList<>();
+        public List<PersonalizedOffer> personalizedOffers = new ArrayList<>();
+    }
+
+    public static FinancialHealthProfile getFinancialHealthProfile(String userId) {
+        FinancialHealthProfile profile = new FinancialHealthProfile();
+        try (Connection conn = DatabaseConnection.getConnection()) {
+            // Savings balance
+            try (PreparedStatement stmt = conn.prepareStatement("SELECT balance FROM users WHERE user_id = ?")) {
+                stmt.setString(1, userId);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    if (rs.next()) profile.savingsBalance = rs.getDouble("balance");
+                }
+            }
+
+            // FD sum
+            try (PreparedStatement stmt = conn.prepareStatement("SELECT COALESCE(SUM(deposit_amount), 0) AS total_fd FROM fd_accounts WHERE user_id = ? AND status = 'ACTIVE'")) {
+                stmt.setString(1, userId);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    if (rs.next()) profile.fdHoldings = rs.getDouble("total_fd");
+                }
+            }
+
+            // RD sum (estimated)
+            try (PreparedStatement stmt = conn.prepareStatement("SELECT COALESCE(SUM(monthly_deposit * tenure_months), 0) AS total_rd FROM rd_accounts WHERE user_id = ? AND status = 'ACTIVE'")) {
+                stmt.setString(1, userId);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    if (rs.next()) profile.rdHoldings = rs.getDouble("total_rd");
+                }
+            }
+
+            // Active Loan Debt
+            try (PreparedStatement stmt = conn.prepareStatement("SELECT COALESCE(SUM(loan_amount), 0) AS total_debt FROM loans WHERE user_id = ? AND status IN ('APPROVED', 'ACTIVE')")) {
+                stmt.setString(1, userId);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    if (rs.next()) profile.activeLoanDebt = rs.getDouble("total_debt");
+                }
+            }
+        } catch (SQLException e) {
+            // Keep default zeros on error
+        }
+
+        profile.totalNetWorth = profile.savingsBalance + profile.fdHoldings + profile.rdHoldings - profile.activeLoanDebt;
+
+        // Emergency fund target = approx 6 months of typical ₹20,000 monthly living cost = ₹1,20,000 or 3x current balance
+        profile.emergencyFundTarget = Math.max(60000.0, profile.savingsBalance * 1.5);
+        profile.emergencyFundGap = Math.max(0.0, profile.emergencyFundTarget - profile.savingsBalance);
+        profile.monthlySavingsCapacity = Math.max(2000.0, profile.savingsBalance * 0.10);
+
+        // Compute Financial Health Score (0 - 100)
+        int score = 50;
+        if (profile.savingsBalance >= 50000.0) score += 20;
+        else if (profile.savingsBalance >= 15000.0) score += 10;
+        else score -= 10;
+
+        if (profile.fdHoldings > 0 || profile.rdHoldings > 0) score += 15;
+        if (profile.activeLoanDebt == 0) score += 15;
+        else if (profile.activeLoanDebt > profile.savingsBalance * 3) score -= 15;
+
+        profile.healthScore = Math.min(100, Math.max(20, score));
+
+        if (profile.healthScore >= 80) {
+            profile.healthTier = "Excellent (Wealth Accelerator)";
+            profile.recommendedAction = "Optimize returns by parking surplus cash in high-yield FDs and tax-saving equity funds.";
+            profile.financialTips.add("High liquidity detected: Consider laddering Fixed Deposits to earn higher compound interest.");
+            profile.financialTips.add("Your debt-to-asset ratio is optimal. Explore wealth compounding through regular index SIPs.");
+        } else if (profile.healthScore >= 60) {
+            profile.healthTier = "Good (Balanced Accumulator)";
+            profile.recommendedAction = "Strengthen emergency buffer and setup an automated recurring deposit.";
+            profile.financialTips.add("Build a dedicated 6-month emergency reserve before increasing risk exposure.");
+            profile.financialTips.add("Automate a ₹2,000 - ₹5,000 monthly Recurring Deposit on salary day.");
+        } else {
+            profile.healthTier = "Building Foundation";
+            profile.recommendedAction = "Focus on steady monthly savings and maintaining zero penalty account balances.";
+            profile.financialTips.add("Maintain at least ₹5,000 minimum average quarterly balance to avoid fees.");
+            profile.financialTips.add("Use UPI spend categorization to track discretionary weekend expenses.");
+        }
+
+        profile.personalizedOffers = getPersonalizedOffersForUser(userId);
+        return profile;
     }
 
     private static double calculateRdMaturity(double monthlyDeposit, int tenureMonths, double annualRate) {

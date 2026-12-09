@@ -146,12 +146,15 @@ public class DematTradingService {
                     throw new IllegalStateException("No active demat account found. Please activate demat service first.");
                 }
 
+                String userEmail = lockAndGetEmail(conn, userId);
                 double currentBalance = lockAndGetBalance(conn, userId);
                 if ("BUY".equals(normalizedType) && currentBalance < totalAmount) {
                     throw new IllegalStateException("Insufficient balance for BUY trade.");
                 }
 
                 double delta = "BUY".equals(normalizedType) ? -totalAmount : totalAmount;
+                double newBalance = currentBalance + delta;
+
                 try (PreparedStatement updateBalance = conn.prepareStatement(
                     "UPDATE users SET balance = balance + ? WHERE user_id = ?")) {
                     updateBalance.setDouble(1, delta);
@@ -196,6 +199,20 @@ public class DematTradingService {
                 }
 
                 conn.commit();
+
+                if (userEmail != null && !userEmail.trim().isEmpty() && !"N/A".equalsIgnoreCase(userEmail.trim())) {
+                    EmailService.sendDematTradeEmailAsync(
+                        userEmail.trim(),
+                        userId,
+                        symbol.trim().toUpperCase(Locale.ROOT),
+                        normalizedType,
+                        quantity,
+                        price,
+                        totalAmount,
+                        newBalance
+                    );
+                }
+
                 return new TradeResult(tradeId, txnNo, totalAmount);
             } catch (SQLException | RuntimeException ex) {
                 conn.rollback();
@@ -222,6 +239,18 @@ public class DematTradingService {
                         rs.getTimestamp("opened_at"),
                         rs.getString("status")
                     );
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String lockAndGetEmail(Connection conn, String userId) throws SQLException {
+        try (PreparedStatement stmt = conn.prepareStatement("SELECT email FROM users WHERE user_id = ? FOR UPDATE")) {
+            stmt.setString(1, userId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getString("email");
                 }
             }
         }

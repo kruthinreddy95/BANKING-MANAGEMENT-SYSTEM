@@ -19,6 +19,8 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class WebServer {
     private static final int PORT = 8080;
@@ -67,7 +69,10 @@ public class WebServer {
         server.createContext("/api/admin", corsWrapper(new AdminHandler()));
         server.createContext("/api/admin/action", corsWrapper(new AdminActionHandler()));
         server.createContext("/api/admin/document/download", corsWrapper(new DocumentDownloadHandler()));
+        server.createContext("/api/customer/document/upload", corsWrapper(new CustomerDocumentUploadHandler()));
+        server.createContext("/api/customer/documents", corsWrapper(new CustomerDocumentsListHandler()));
         server.createContext("/api/quick-action", corsWrapper(new QuickActionHandler()));
+        server.createContext("/api/logout", corsWrapper(new LogoutHandler()));
 
         // Dedicated OCR Microservice proxy: /ocr-api/* → http://localhost:5002/*
         server.createContext("/ocr-api", corsWrapper(new OcrProxyHandler()));
@@ -181,6 +186,62 @@ public class WebServer {
         }
     }
 
+    private static String normalizeAadhaar(String value) {
+        if (value == null) return "";
+        return value.replaceAll("\\D", "");
+    }
+
+    private static String normalizeEmailForStorage(String rawEmail) {
+        if (rawEmail == null) {
+            return "not available";
+        }
+
+        String normalized = rawEmail.trim();
+        if (normalized.isEmpty() || "N/A".equalsIgnoreCase(normalized) || "not available".equalsIgnoreCase(normalized)) {
+            return "not available";
+        }
+
+        if (normalized.contains("@") && normalized.indexOf('@') > 0 && normalized.indexOf('@') < normalized.length() - 1) {
+            return normalized.toLowerCase(Locale.ROOT);
+        }
+
+        return "not available";
+    }
+
+    private static String buildUpiId(String phoneValue) {
+        if (phoneValue == null) {
+            return "not available";
+        }
+
+        String digits = phoneValue.replaceAll("\\D", "");
+        if (digits.length() == 10) {
+            return digits + "@upi";
+        }
+
+        return "not available";
+    }
+
+    private static String generateDefaultPassword(String fullName, String dob) {
+        String baseName = (fullName == null ? "" : fullName.trim());
+        String firstName = baseName.isEmpty() ? "USER" : baseName.split("\\s+")[0];
+        String prefix = firstName.replaceAll("[^A-Za-z]", "").toUpperCase();
+        if (prefix.length() > 4) prefix = prefix.substring(0, 4);
+        if (prefix.length() < 4) {
+            prefix = String.format("%-4s", prefix).replace(' ', 'X');
+        }
+
+        String year = "";
+        Matcher m = Pattern.compile("(\\d{4})").matcher(dob == null ? "" : dob);
+        if (m.find()) {
+            year = m.group(1);
+        }
+        if (year.isEmpty()) {
+            year = "2006";
+        }
+
+        return prefix + "@" + year;
+    }
+
     private static class LoginHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
@@ -208,44 +269,113 @@ public class WebServer {
             }
 
             try (Connection conn = DatabaseConnection.getConnection();
-                 PreparedStatement stmt = conn.prepareStatement("SELECT email, otp_bypass FROM users WHERE user_id = ? AND password = ?")) {
-                stmt.setString(1, userId);
-                stmt.setString(2, password);
+                 PreparedStatement stmt = conn.prepareStatement(
+                     "SELECT user_id, email, otp_bypass, otp_login_disabled, is_restricted FROM users WHERE (LOWER(user_id) = LOWER(?) OR LOWER(email) = LOWER(?)) AND password = ?")) {
+                stmt.setString(1, userId.trim());
+                stmt.setString(2, userId.trim());
+                stmt.setString(3, password);
                 ResultSet rs = stmt.executeQuery();
 
                 if (rs.next()) {
+                    String resolvedUserId = rs.getString("user_id");
+                    boolean isRestricted = rs.getBoolean("is_restricted");
+                    if (isRestricted) {
+                        sendJsonResponse(exchange, 403, errorJson("Access Restricted: Your account has been temporarily restricted by bank administration. Please contact support."));
+                        return;
+                    }
                     String email = rs.getString("email");
                     boolean userOtpBypass = rs.getBoolean("otp_bypass");
+                    boolean otpLoginDisabled = rs.getBoolean("otp_login_disabled");
                     boolean globalBypass = isGlobalOtpBypass();
 
-                    if (userOtpBypass || globalBypass) {
+                    if (otpLoginDisabled || userOtpBypass || globalBypass) {
+                        String clientIp = exchange.getRemoteAddress() != null ? exchange.getRemoteAddress().getAddress().getHostAddress() : "127.0.0.1";
+                        recordCustomerSession(resolvedUserId, "LOGIN", clientIp);
                         ObjectNode res = mapper.createObjectNode();
                         res.put("success", true);
                         res.put("isAdmin", false);
-                        res.put("userId", userId);
+                        res.put("userId", resolvedUserId);
                         res.put("otpRequired", false);
                         sendJsonResponse(exchange, 200, res);
                     } else {
                         String otp = EmailService.generateOtp();
-                        activeOtps.put(userId, otp);
+                        activeOtps.put(resolvedUserId, otp);
                         final String userEmail = email;
-                        final String uId = userId;
+                        final String uId = resolvedUserId;
                         final String otpVal = otp;
                         new Thread(() -> EmailService.sendLoginOtpEmail(userEmail, uId, otpVal)).start();
 
                         ObjectNode res = mapper.createObjectNode();
                         res.put("success", true);
                         res.put("otpRequired", true);
-                        res.put("userId", userId);
+                        res.put("userId", resolvedUserId);
                         res.put("message", "A secure passcode has been dispatched.");
                         sendJsonResponse(exchange, 200, res);
                     }
                 } else {
-                    sendJsonResponse(exchange, 401, errorJson("Invalid User ID or Password."));
+                    sendJsonResponse(exchange, 401, errorJson("Invalid User ID / Email or Password."));
                 }
             } catch (Exception e) {
                 sendJsonResponse(exchange, 500, errorJson("Server error: " + e.getMessage()));
             }
+        }
+    }
+
+    private static void recordCustomerSession(String userId, String action, String ip) {
+        if ("admin".equalsIgnoreCase(userId)) return;
+        try (Connection conn = DatabaseConnection.getConnection()) {
+            boolean isLogin = "LOGIN".equalsIgnoreCase(action);
+            String updSql = isLogin
+                ? "UPDATE users SET is_online = TRUE, last_login_time = CURRENT_TIMESTAMP WHERE user_id = ?"
+                : "UPDATE users SET is_online = FALSE, last_logout_time = CURRENT_TIMESTAMP WHERE user_id = ?";
+            try (PreparedStatement stmt = conn.prepareStatement(updSql)) {
+                stmt.setString(1, userId);
+                stmt.executeUpdate();
+            }
+
+            String userName = userId;
+            try (PreparedStatement uStmt = conn.prepareStatement("SELECT first_name, last_name FROM users WHERE user_id = ?")) {
+                uStmt.setString(1, userId);
+                try (ResultSet rs = uStmt.executeQuery()) {
+                    if (rs.next()) {
+                        String fn = rs.getString("first_name");
+                        String ln = rs.getString("last_name");
+                        userName = ((fn != null ? fn : "") + " " + (ln != null ? ln : "")).trim();
+                        if (userName.isEmpty()) userName = userId;
+                    }
+                }
+            }
+
+            try (PreparedStatement logStmt = conn.prepareStatement(
+                "INSERT INTO customer_login_logs (user_id, user_name, action, ip_address, status) VALUES (?, ?, ?, ?, 'SUCCESS')")) {
+                logStmt.setString(1, userId);
+                logStmt.setString(2, userName);
+                logStmt.setString(3, action);
+                logStmt.setString(4, ip != null ? ip : "127.0.0.1");
+                logStmt.executeUpdate();
+            }
+        } catch (Exception e) {
+            System.err.println("Notice: Failed to record customer session log: " + e.getMessage());
+        }
+    }
+
+    private static class LogoutHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJsonResponse(exchange, 400, errorJson("POST required"));
+                return;
+            }
+            Map<String, String> body = parseJsonBody(exchange);
+            String userId = body.get("userId");
+            if (userId != null && !userId.trim().isEmpty()) {
+                String ip = exchange.getRemoteAddress() != null ? exchange.getRemoteAddress().getAddress().getHostAddress() : "127.0.0.1";
+                recordCustomerSession(userId.trim(), "LOGOUT", ip);
+            }
+            ObjectNode res = mapper.createObjectNode();
+            res.put("success", true);
+            res.put("message", "User session logged out successfully.");
+            sendJsonResponse(exchange, 200, res);
         }
     }
 
@@ -369,9 +499,20 @@ public class WebServer {
             String documentFileName = body.get("documentFileName");
             String documentBase64 = body.get("documentBase64");
 
-            if (userId == null || password == null || name == null || email == null || aadhaar == null) {
+            if (name == null || aadhaar == null) {
                 sendJsonResponse(exchange, 400, errorJson("Missing required account registration fields."));
                 return;
+            }
+
+            String normalizedAadhaar = normalizeAadhaar(aadhaar);
+            if (normalizedAadhaar.length() != 12) {
+                sendJsonResponse(exchange, 400, errorJson("Aadhaar number must contain 12 digits."));
+                return;
+            }
+
+            userId = normalizedAadhaar;
+            if (password == null || password.trim().isEmpty()) {
+                password = generateDefaultPassword(name, dob);
             }
 
             String accountNumber = "1000" + String.format("%06d", new Random().nextInt(1000000));
@@ -379,7 +520,8 @@ public class WebServer {
             String cvv = String.format("%03d", new Random().nextInt(1000));
             String cardExpiry = String.format("%02d/%02d", new Random().nextInt(12) + 1, (Calendar.getInstance().get(Calendar.YEAR) % 100) + 5);
             String phoneVal = (phone != null && phone.matches("\\d{10}")) ? phone : "N/A";
-            String upiId = phoneVal.equals("N/A") ? "N/A" : phoneVal + "@sound";
+            String upiId = buildUpiId(phoneVal);
+            String normalizedEmail = normalizeEmailForStorage(email);
 
             String[] nameParts = name.trim().split("\\s+", 2);
             String firstName = nameParts[0];
@@ -405,18 +547,20 @@ public class WebServer {
                     return;
                 }
 
-                emailCheckStmt.setString(1, email);
-                if (emailCheckStmt.executeQuery().next()) {
-                    sendJsonResponse(exchange, 400, errorJson("Email address is already registered."));
-                    return;
+                if (!"not available".equalsIgnoreCase(normalizedEmail)) {
+                    emailCheckStmt.setString(1, normalizedEmail);
+                    if (emailCheckStmt.executeQuery().next()) {
+                        sendJsonResponse(exchange, 400, errorJson("Email address is already registered."));
+                        return;
+                    }
                 }
 
                 stmt.setString(1, userId);
                 stmt.setString(2, password);
                 stmt.setString(3, firstName);
                 stmt.setString(4, lastName);
-                stmt.setString(5, aadhaar);
-                stmt.setString(6, email);
+                stmt.setString(5, normalizedAadhaar);
+                stmt.setString(6, normalizedEmail);
                 stmt.setString(7, phoneVal);
                 stmt.setString(8, dob == null || dob.isEmpty() ? null : dob);
                 stmt.setString(9, gender == null ? "Other" : gender);
@@ -447,13 +591,15 @@ public class WebServer {
                 }
 
                 // Send email notification
-                final String userEmail = email;
+                final String userEmail = "not available".equalsIgnoreCase(normalizedEmail) ? null : normalizedEmail;
                 final String uId = userId;
                 final String accNo = accountNumber;
                 final String uName = name;
                 final String uPass = password;
                 final String uUpi = upiId;
-                new Thread(() -> EmailService.sendAccountCreationEmailAsync(userEmail, uId, accNo, uName, uPass, uUpi)).start();
+                if (userEmail != null && userEmail.contains("@")) {
+                    new Thread(() -> EmailService.sendAccountCreationEmailAsync(userEmail, uId, accNo, uName, uPass, uUpi)).start();
+                }
 
                 ObjectNode res = mapper.createObjectNode();
                 res.put("success", true);
@@ -481,6 +627,8 @@ public class WebServer {
             String expectedOtp = activeOtps.get(userId);
             if (expectedOtp != null && expectedOtp.equals(otp)) {
                 activeOtps.remove(userId);
+                String clientIp = exchange.getRemoteAddress() != null ? exchange.getRemoteAddress().getAddress().getHostAddress() : "127.0.0.1";
+                recordCustomerSession(userId, "LOGIN", clientIp);
                 ObjectNode res = mapper.createObjectNode();
                 res.put("success", true);
                 res.put("userId", userId);
@@ -508,11 +656,15 @@ public class WebServer {
             if (userId != null && !userId.trim().isEmpty()) {
                 targetUserId = userId.trim();
                 try (Connection conn = DatabaseConnection.getConnection();
-                     PreparedStatement stmt = conn.prepareStatement("SELECT email FROM users WHERE user_id = ?")) {
+                     PreparedStatement stmt = conn.prepareStatement("SELECT email, otp_login_disabled FROM users WHERE user_id = ?")) {
                     stmt.setString(1, targetUserId);
                     ResultSet rs = stmt.executeQuery();
                     if (rs.next()) {
                         targetEmail = rs.getString("email");
+                        if (rs.getBoolean("otp_login_disabled")) {
+                            sendJsonResponse(exchange, 403, errorJson("OTP login is disabled for this account by bank administration."));
+                            return;
+                        }
                     }
                 } catch (Exception e) {
                     sendJsonResponse(exchange, 500, errorJson("Database error: " + e.getMessage()));
@@ -522,13 +674,17 @@ public class WebServer {
 
             if ((targetEmail == null || targetEmail.trim().isEmpty()) && emailInput != null && !emailInput.trim().isEmpty()) {
                 try (Connection conn = DatabaseConnection.getConnection();
-                     PreparedStatement stmt = conn.prepareStatement("SELECT user_id, email FROM users WHERE email = ? OR user_id = ?")) {
+                     PreparedStatement stmt = conn.prepareStatement("SELECT user_id, email, otp_login_disabled FROM users WHERE email = ? OR user_id = ?")) {
                     stmt.setString(1, emailInput.trim());
                     stmt.setString(2, emailInput.trim());
                     ResultSet rs = stmt.executeQuery();
                     if (rs.next()) {
                         targetUserId = rs.getString("user_id");
                         targetEmail = rs.getString("email");
+                        if (rs.getBoolean("otp_login_disabled")) {
+                            sendJsonResponse(exchange, 403, errorJson("OTP login is disabled for this account by bank administration."));
+                            return;
+                        }
                     }
                 } catch (Exception e) {
                     sendJsonResponse(exchange, 500, errorJson("Database error: " + e.getMessage()));
@@ -727,12 +883,22 @@ public class WebServer {
             }
 
             try {
+                // Pre-authorization Fraud Detection check
+                bank.service.FraudDetectionService.FraudAssessment fa =
+                    bank.service.FraudDetectionService.evaluateTransaction(userId, amount, recipient, channel);
+                if (!fa.allowed) {
+                    sendJsonResponse(exchange, 403, errorJson("Transaction Declined by Fraud Detection Engine: " + fa.riskReason));
+                    return;
+                }
+
                 String ref = channel.toUpperCase(Locale.ROOT) + "-ONLINE-" + System.currentTimeMillis();
                 String txnNo = executeRobustTransfer(userId, recipient, amount, channel, ref, remarks);
                 ObjectNode res = mapper.createObjectNode();
                 res.put("success", true);
                 res.put("transactionNo", txnNo);
                 res.put("message", "Payment of ₹" + String.format("%.2f", amount) + " completed successfully!");
+                res.put("riskLevel", fa.riskLevel.name());
+                res.put("riskScore", fa.riskScore);
                 sendJsonResponse(exchange, 200, res);
             } catch (Exception e) {
                 sendJsonResponse(exchange, 400, errorJson(e.getMessage()));
@@ -743,8 +909,86 @@ public class WebServer {
     private static class SaveHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
+            if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                String query = exchange.getRequestURI().getQuery();
+                String userId = getQueryParam(query, "userId");
+                if (userId == null) {
+                    sendJsonResponse(exchange, 400, errorJson("Missing userId parameter"));
+                    return;
+                }
+                try {
+                    ObjectNode res = mapper.createObjectNode();
+                    res.put("success", true);
+
+                    // 1. Fixed Deposits
+                    ArrayNode fdArray = mapper.createArrayNode();
+                    try (Connection conn = DatabaseConnection.getConnection();
+                         PreparedStatement stmt = conn.prepareStatement(
+                             "SELECT fd_id, deposit_amount, interest_rate, tenure_months, maturity_amount, status, created_at FROM fd_accounts WHERE user_id = ? ORDER BY created_at DESC")) {
+                        stmt.setString(1, userId);
+                        ResultSet rs = stmt.executeQuery();
+                        while (rs.next()) {
+                            ObjectNode f = mapper.createObjectNode();
+                            f.put("id", rs.getInt("fd_id"));
+                            f.put("amount", rs.getDouble("deposit_amount"));
+                            f.put("rate", rs.getDouble("interest_rate"));
+                            f.put("tenureMonths", rs.getInt("tenure_months"));
+                            f.put("maturityAmount", rs.getDouble("maturity_amount"));
+                            f.put("status", rs.getString("status"));
+                            f.put("createdAt", rs.getString("created_at"));
+                            fdArray.add(f);
+                        }
+                    }
+                    res.set("fds", fdArray);
+
+                    // 2. Recurring Deposits
+                    ArrayNode rdArray = mapper.createArrayNode();
+                    try (Connection conn = DatabaseConnection.getConnection();
+                         PreparedStatement stmt = conn.prepareStatement(
+                             "SELECT rd_id, monthly_deposit, interest_rate, tenure_months, estimated_maturity, status, opened_at FROM rd_accounts WHERE user_id = ? ORDER BY opened_at DESC")) {
+                        stmt.setString(1, userId);
+                        ResultSet rs = stmt.executeQuery();
+                        while (rs.next()) {
+                            ObjectNode r = mapper.createObjectNode();
+                            r.put("id", rs.getInt("rd_id"));
+                            r.put("monthlyDeposit", rs.getDouble("monthly_deposit"));
+                            r.put("rate", rs.getDouble("interest_rate"));
+                            r.put("tenureMonths", rs.getInt("tenure_months"));
+                            r.put("estimatedMaturity", rs.getDouble("estimated_maturity"));
+                            r.put("status", rs.getString("status"));
+                            r.put("openedAt", rs.getString("opened_at"));
+                            rdArray.add(r);
+                        }
+                    }
+                    res.set("rds", rdArray);
+
+                    // 3. Safety Locker
+                    try {
+                        LockerService.LockerInfo locker = LockerService.getLocker(userId);
+                        if (locker != null) {
+                            ObjectNode l = mapper.createObjectNode();
+                            l.put("lockerId", locker.lockerId);
+                            l.put("lockerNumber", locker.lockerNumber);
+                            l.put("lockerType", locker.lockerType);
+                            l.put("annualFee", locker.annualFee);
+                            l.put("status", locker.status);
+                            res.set("locker", l);
+                        } else {
+                            res.set("locker", null);
+                        }
+                    } catch (Exception ignored) {
+                        res.set("locker", null);
+                    }
+
+                    sendJsonResponse(exchange, 200, res);
+                } catch (Exception e) {
+                    sendJsonResponse(exchange, 500, errorJson("Error retrieving savings: " + e.getMessage()));
+                }
+                return;
+            }
+
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJsonResponse(exchange, 400, errorJson("POST required"));
+                sendJsonResponse(exchange, 400, errorJson("GET or POST required"));
                 return;
             }
             Map<String, String> body = parseJsonBody(exchange);
@@ -760,7 +1004,7 @@ public class WebServer {
 
                     try (Connection conn = DatabaseConnection.getConnection()) {
                         conn.setAutoCommit(false);
-                        try (PreparedStatement check = conn.prepareStatement("SELECT balance FROM users WHERE user_id = ? FOR UPDATE")) {
+                        try (PreparedStatement check = conn.prepareStatement("SELECT balance, account_number FROM users WHERE user_id = ? FOR UPDATE")) {
                             check.setString(1, userId);
                             ResultSet rs = check.executeQuery();
                             if (!rs.next() || rs.getDouble("balance") < amount) {
@@ -786,7 +1030,46 @@ public class WebServer {
                         conn.commit();
                         ObjectNode res = mapper.createObjectNode();
                         res.put("success", true);
-                        res.put("message", "Fixed Deposit of ₹" + amount + " created successfully!");
+                        res.put("message", "Fixed Deposit of ₹" + String.format("%.2f", amount) + " opened successfully!");
+                        sendJsonResponse(exchange, 200, res);
+                    }
+                } else if ("OPEN_RD".equalsIgnoreCase(action)) {
+                    String amtStr = body.get("monthlyDeposit") != null ? body.get("monthlyDeposit") : body.get("amount");
+                    double monthlyDeposit = Double.parseDouble(amtStr);
+                    int tenureMonths = Integer.parseInt(body.get("tenureMonths"));
+                    double rate = 6.8;
+                    double totalDeposit = monthlyDeposit * tenureMonths;
+                    double estimatedMaturity = totalDeposit + (totalDeposit * (rate / 100.0) * (tenureMonths / 24.0));
+
+                    try (Connection conn = DatabaseConnection.getConnection()) {
+                        conn.setAutoCommit(false);
+                        try (PreparedStatement check = conn.prepareStatement("SELECT balance FROM users WHERE user_id = ? FOR UPDATE")) {
+                            check.setString(1, userId);
+                            ResultSet rs = check.executeQuery();
+                            if (!rs.next() || rs.getDouble("balance") < monthlyDeposit) {
+                                conn.rollback();
+                                sendJsonResponse(exchange, 400, errorJson("Insufficient balance for initial RD monthly deposit."));
+                                return;
+                            }
+                        }
+                        try (PreparedStatement ded = conn.prepareStatement("UPDATE users SET balance = balance - ? WHERE user_id = ?")) {
+                            ded.setDouble(1, monthlyDeposit);
+                            ded.setString(2, userId);
+                            ded.executeUpdate();
+                        }
+                        try (PreparedStatement ins = conn.prepareStatement(
+                            "INSERT INTO rd_accounts (user_id, monthly_deposit, tenure_months, interest_rate, estimated_maturity, status, opened_at) VALUES (?, ?, ?, ?, ?, 'ACTIVE', NOW())")) {
+                            ins.setString(1, userId);
+                            ins.setDouble(2, monthlyDeposit);
+                            ins.setInt(3, tenureMonths);
+                            ins.setDouble(4, rate);
+                            ins.setDouble(5, estimatedMaturity);
+                            ins.executeUpdate();
+                        }
+                        conn.commit();
+                        ObjectNode res = mapper.createObjectNode();
+                        res.put("success", true);
+                        res.put("message", "Recurring Deposit (₹" + String.format("%.2f", monthlyDeposit) + "/mo for " + tenureMonths + " mos) registered successfully!");
                         sendJsonResponse(exchange, 200, res);
                     }
                 } else if ("LOCKER".equalsIgnoreCase(action)) {
@@ -808,20 +1091,96 @@ public class WebServer {
     private static class InvestHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
+            if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                String query = exchange.getRequestURI().getQuery();
+                String userId = getQueryParam(query, "userId");
+                if (userId == null) {
+                    sendJsonResponse(exchange, 400, errorJson("Missing userId parameter"));
+                    return;
+                }
+                try {
+                    ObjectNode res = mapper.createObjectNode();
+                    res.put("success", true);
+
+                    // Demat details
+                    try {
+                        DematTradingService.DematAccountInfo demat = DematTradingService.getActiveDematAccount(userId);
+                        if (demat != null) {
+                            ObjectNode d = mapper.createObjectNode();
+                            d.put("dematId", demat.dematId);
+                            d.put("accountNumber", demat.accountNumber);
+                            d.put("dpId", demat.dpId);
+                            d.put("boId", demat.boId);
+                            d.put("brokerName", demat.brokerName);
+                            d.put("openedAt", demat.openedAt == null ? "" : demat.openedAt.toString());
+                            d.put("status", demat.status);
+                            res.set("demat", d);
+                            res.put("hasDemat", true);
+                        } else {
+                            res.set("demat", null);
+                            res.put("hasDemat", false);
+                        }
+                    } catch (Exception e) {
+                        res.set("demat", null);
+                        res.put("hasDemat", false);
+                    }
+
+                    // Stock quotes
+                    ArrayNode quotesArr = mapper.createArrayNode();
+                    List<StockMarketService.StockQuote> quotes = StockMarketService.getAllQuotes();
+                    for (StockMarketService.StockQuote q : quotes) {
+                        ObjectNode o = mapper.createObjectNode();
+                        o.put("symbol", q.symbol);
+                        o.put("company", q.company);
+                        o.put("price", q.marketPrice);
+                        quotesArr.add(o);
+                    }
+                    res.set("quotes", quotesArr);
+
+                    // Trade History
+                    ArrayNode tradesArr = mapper.createArrayNode();
+                    try {
+                        List<DematTradingService.DematTrade> trades = DematTradingService.getTradeHistory(userId);
+                        for (DematTradingService.DematTrade t : trades) {
+                            ObjectNode to = mapper.createObjectNode();
+                            to.put("tradeId", t.tradeId);
+                            to.put("tradeType", t.tradeType);
+                            to.put("symbol", t.symbol);
+                            to.put("quantity", t.quantity);
+                            to.put("price", t.price);
+                            to.put("totalAmount", t.totalAmount);
+                            to.put("status", t.status);
+                            to.put("createdAt", t.createdAt == null ? "" : t.createdAt.toString());
+                            tradesArr.add(to);
+                        }
+                    } catch (Exception ignored) {}
+                    res.set("trades", tradesArr);
+
+                    sendJsonResponse(exchange, 200, res);
+                } catch (Exception e) {
+                    sendJsonResponse(exchange, 500, errorJson("Error loading investment data: " + e.getMessage()));
+                }
+                return;
+            }
+
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJsonResponse(exchange, 400, errorJson("POST required"));
+                sendJsonResponse(exchange, 400, errorJson("GET or POST required"));
                 return;
             }
             Map<String, String> body = parseJsonBody(exchange);
             String userId = body.get("userId");
-            String action = body.get("action"); // ACTIVATE_DEMAT, TRADE
+            String action = body.get("action"); // ACTIVATE_DEMAT, TRADE, SIP
 
             try {
                 if ("ACTIVATE_DEMAT".equalsIgnoreCase(action)) {
-                    DematTradingService.DematAccountInfo acc = DematTradingService.getActiveDematAccount(userId);
+                    String nominee = body.getOrDefault("nominee", "Self");
+                    String exp = body.getOrDefault("experienceYears", "1");
+                    String details = "nominee=" + nominee + ";experienceYears=" + exp + ";source=WebPortal";
+                    BankingServicePortalService.submitServiceRequest(userId, "DEMAT_ACCOUNT", details);
+                    
                     ObjectNode res = mapper.createObjectNode();
                     res.put("success", true);
-                    res.put("message", "Demat Account active for " + userId + "!");
+                    res.put("message", "Demat Account activation request submitted successfully. It will be verified and activated instantly!");
                     sendJsonResponse(exchange, 200, res);
                 } else if ("TRADE".equalsIgnoreCase(action)) {
                     String symbol = body.get("symbol");
@@ -833,8 +1192,17 @@ public class WebServer {
                     res.put("success", true);
                     res.put("message", "Trade #" + tr.tradeId + " executed! Txn: " + tr.transactionNo + " (Total: ₹" + String.format("%.2f", tr.totalAmount) + ")");
                     sendJsonResponse(exchange, 200, res);
+                } else if ("SIP".equalsIgnoreCase(action)) {
+                    String fundName = body.getOrDefault("fundName", "SOUND Bluechip Nifty Index Fund");
+                    String monthlyAmtStr = body.getOrDefault("monthlyAmount", "2000");
+                    String details = "fund=" + fundName + ";monthlyAmount=" + monthlyAmtStr + ";source=WebPortal";
+                    BankingServicePortalService.submitServiceRequest(userId, "MUTUAL_FUND_SIP", details);
+                    ObjectNode res = mapper.createObjectNode();
+                    res.put("success", true);
+                    res.put("message", "Mutual Fund SIP of ₹" + monthlyAmtStr + "/mo in '" + fundName + "' started successfully!");
+                    sendJsonResponse(exchange, 200, res);
                 } else {
-                    sendJsonResponse(exchange, 400, errorJson("Unknown invest action"));
+                    sendJsonResponse(exchange, 400, errorJson("Unknown invest action: " + action));
                 }
             } catch (Exception e) {
                 sendJsonResponse(exchange, 400, errorJson(e.getMessage()));
@@ -845,22 +1213,84 @@ public class WebServer {
     private static class BorrowHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
+            if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                String query = exchange.getRequestURI().getQuery();
+                String userId = getQueryParam(query, "userId");
+                if (userId == null) {
+                    sendJsonResponse(exchange, 400, errorJson("Missing userId parameter"));
+                    return;
+                }
+                try {
+                    List<LoanService.LoanApplication> list = LoanService.getLoanHistoryForUser(userId);
+                    ArrayNode arr = mapper.createArrayNode();
+                    for (LoanService.LoanApplication l : list) {
+                        ObjectNode node = mapper.createObjectNode();
+                        node.put("loanId", l.loanId);
+                        node.put("loanType", l.loanType);
+                        node.put("amount", l.loanAmount);
+                        node.put("tenureMonths", l.tenureMonths);
+                        node.put("interestRate", l.interestRate);
+                        node.put("purpose", l.purpose);
+                        node.put("documentName", l.loanDocumentName == null ? "" : l.loanDocumentName);
+                        node.put("status", l.status);
+                        node.put("adminRemarks", l.adminRemarks == null ? "" : l.adminRemarks);
+                        node.put("requestedAt", l.requestedAt == null ? "" : l.requestedAt.toString());
+                        node.put("processedAt", l.processedAt == null ? "" : l.processedAt.toString());
+                        arr.add(node);
+                    }
+                    ObjectNode res = mapper.createObjectNode();
+                    res.put("success", true);
+                    res.set("loans", arr);
+                    sendJsonResponse(exchange, 200, res);
+                } catch (Exception e) {
+                    sendJsonResponse(exchange, 500, errorJson("Error retrieving loans: " + e.getMessage()));
+                }
+                return;
+            }
+
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJsonResponse(exchange, 400, errorJson("POST required"));
+                sendJsonResponse(exchange, 400, errorJson("GET or POST required"));
                 return;
             }
             Map<String, String> body = parseJsonBody(exchange);
             String userId = body.get("userId");
             String loanType = body.get("loanType");
-            double amount = Double.parseDouble(body.get("amount"));
-            int tenure = Integer.parseInt(body.get("tenureMonths"));
-            String purpose = body.get("purpose");
+            String amtStr = body.get("amount");
+            String tenureStr = body.get("tenureMonths");
+            String purpose = body.getOrDefault("purpose", "Personal/Business financing");
+            String fileName = body.getOrDefault("fileName", "loan_application_doc.pdf");
+            String base64Data = body.get("fileBase64");
+
+            if (userId == null || loanType == null || amtStr == null || tenureStr == null) {
+                sendJsonResponse(exchange, 400, errorJson("Missing required loan parameters."));
+                return;
+            }
+
+            double amount;
+            int tenure;
+            try {
+                amount = Double.parseDouble(amtStr);
+                tenure = Integer.parseInt(tenureStr);
+            } catch (NumberFormatException nfe) {
+                sendJsonResponse(exchange, 400, errorJson("Invalid numeric amount or tenure."));
+                return;
+            }
 
             try {
-                LoanService.submitLoanApplication(userId, loanType, amount, tenure, purpose, null);
+                byte[] docBytes = null;
+                if (base64Data != null && !base64Data.trim().isEmpty()) {
+                    if (base64Data.contains(",")) {
+                        base64Data = base64Data.substring(base64Data.indexOf(",") + 1);
+                    }
+                    docBytes = Base64.getDecoder().decode(base64Data.trim());
+                } else {
+                    docBytes = ("Standard loan declaration document for " + userId).getBytes(StandardCharsets.UTF_8);
+                }
+
+                LoanService.submitLoanApplicationWithDoc(userId, loanType, amount, tenure, purpose, fileName, docBytes);
                 ObjectNode res = mapper.createObjectNode();
                 res.put("success", true);
-                res.put("message", "Loan Application for ₹" + amount + " submitted for instant review.");
+                res.put("message", "Loan Application for ₹" + String.format("%.2f", amount) + " submitted with document '" + fileName + "' successfully.");
                 sendJsonResponse(exchange, 200, res);
             } catch (Exception e) {
                 sendJsonResponse(exchange, 400, errorJson(e.getMessage()));
@@ -871,14 +1301,112 @@ public class WebServer {
     private static class ServicesHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
+            if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                String query = exchange.getRequestURI().getQuery();
+                String userId = getQueryParam(query, "userId");
+                try {
+                    ObjectNode res = mapper.createObjectNode();
+                    res.put("success", true);
+
+                    // 1. Catalog
+                    ArrayNode catalogArr = mapper.createArrayNode();
+                    List<BankingServicePortalService.ServiceDefinition> cat = BankingServicePortalService.getServiceCatalog();
+                    for (BankingServicePortalService.ServiceDefinition s : cat) {
+                        ObjectNode item = mapper.createObjectNode();
+                        item.put("code", s.code);
+                        item.put("name", s.name);
+                        item.put("description", s.description);
+                        catalogArr.add(item);
+                    }
+                    res.set("catalog", catalogArr);
+
+                    // 2. User's submitted requests
+                    if (userId != null) {
+                        ArrayNode reqArr = mapper.createArrayNode();
+                        List<BankingServicePortalService.ServiceRequest> reqs = BankingServicePortalService.getRequestsByUser(userId);
+                        for (BankingServicePortalService.ServiceRequest r : reqs) {
+                            ObjectNode ro = mapper.createObjectNode();
+                            ro.put("requestId", r.requestId);
+                            ro.put("serviceCode", r.serviceCode);
+                            ro.put("serviceName", r.serviceName);
+                            ro.put("requestDetails", r.requestDetails);
+                            ro.put("status", r.status);
+                            ro.put("adminRemarks", r.adminRemarks == null ? "" : r.adminRemarks);
+                            ro.put("requestedAt", r.requestedAt == null ? "" : r.requestedAt.toString());
+                            ro.put("processedAt", r.processedAt == null ? "" : r.processedAt.toString());
+                            reqArr.add(ro);
+                        }
+                        res.set("requests", reqArr);
+
+                        // 3. User's active services
+                        ArrayNode activeArr = mapper.createArrayNode();
+                        List<BankingServicePortalService.ActiveService> acts = BankingServicePortalService.getActiveServicesForUser(userId);
+                        for (BankingServicePortalService.ActiveService a : acts) {
+                            ObjectNode ao = mapper.createObjectNode();
+                            ao.put("serviceCode", a.serviceCode);
+                            ao.put("serviceName", a.serviceName);
+                            ao.put("metadata", a.metadata == null ? "" : a.metadata);
+                            ao.put("activatedAt", a.activatedAt == null ? "" : a.activatedAt.toString());
+                            ao.put("status", a.status);
+                            activeArr.add(ao);
+                        }
+                        res.set("activeServices", activeArr);
+
+                        // 4. Personalized offers / recommendations
+                        ArrayNode offersArr = mapper.createArrayNode();
+                        List<BankingServicePortalService.PersonalizedOffer> offers = BankingServicePortalService.getPersonalizedOffersForUser(userId);
+                        for (BankingServicePortalService.PersonalizedOffer o : offers) {
+                            ObjectNode oo = mapper.createObjectNode();
+                            oo.put("id", o.id);
+                            oo.put("title", o.title);
+                            oo.put("badge", o.badge);
+                            oo.put("description", o.description);
+                            oo.put("benefit", o.benefit);
+                            oo.put("recommendedAction", o.recommendedAction);
+                            oo.put("targetServiceCode", o.targetServiceCode);
+                            oo.put("eligible", o.eligible);
+                            offersArr.add(oo);
+                        }
+                        res.set("personalizedOffers", offersArr);
+
+                        // 5. Financial Health Profile & Wealth Planner
+                        BankingServicePortalService.FinancialHealthProfile hp = BankingServicePortalService.getFinancialHealthProfile(userId);
+                        ObjectNode healthObj = mapper.createObjectNode();
+                        healthObj.put("savingsBalance", hp.savingsBalance);
+                        healthObj.put("fdHoldings", hp.fdHoldings);
+                        healthObj.put("rdHoldings", hp.rdHoldings);
+                        healthObj.put("activeLoanDebt", hp.activeLoanDebt);
+                        healthObj.put("totalNetWorth", hp.totalNetWorth);
+                        healthObj.put("healthScore", hp.healthScore);
+                        healthObj.put("healthTier", hp.healthTier);
+                        healthObj.put("recommendedAction", hp.recommendedAction);
+                        healthObj.put("monthlySavingsCapacity", hp.monthlySavingsCapacity);
+                        healthObj.put("emergencyFundTarget", hp.emergencyFundTarget);
+                        healthObj.put("emergencyFundGap", hp.emergencyFundGap);
+
+                        ArrayNode tipsArr = mapper.createArrayNode();
+                        for (String tip : hp.financialTips) {
+                            tipsArr.add(tip);
+                        }
+                        healthObj.set("financialTips", tipsArr);
+                        res.set("financialHealth", healthObj);
+                    }
+
+                    sendJsonResponse(exchange, 200, res);
+                } catch (Exception e) {
+                    sendJsonResponse(exchange, 500, errorJson("Error retrieving services: " + e.getMessage()));
+                }
+                return;
+            }
+
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJsonResponse(exchange, 400, errorJson("POST required"));
+                sendJsonResponse(exchange, 400, errorJson("GET or POST required"));
                 return;
             }
             Map<String, String> body = parseJsonBody(exchange);
             String userId = body.get("userId");
-            String serviceName = body.get("serviceName");
-            String details = body.get("details");
+            String serviceName = body.getOrDefault("serviceCode", body.get("serviceName"));
+            String details = body.getOrDefault("details", body.getOrDefault("requestDetails", "Online service request via Web Portal"));
 
             try {
                 BankingServicePortalService.submitServiceRequest(userId, serviceName, details);
@@ -895,14 +1423,45 @@ public class WebServer {
     private static class SupportHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
+            if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                String query = exchange.getRequestURI().getQuery();
+                String userId = getQueryParam(query, "userId");
+                if (userId == null) {
+                    sendJsonResponse(exchange, 400, errorJson("Missing userId parameter"));
+                    return;
+                }
+                try {
+                    List<CustomerQueryService.CustomerQuery> queries = CustomerQueryService.getQueriesByUser(userId);
+                    ArrayNode arr = mapper.createArrayNode();
+                    for (CustomerQueryService.CustomerQuery q : queries) {
+                        ObjectNode o = mapper.createObjectNode();
+                        o.put("queryId", q.queryId);
+                        o.put("subject", q.subject);
+                        o.put("queryText", q.queryText);
+                        o.put("status", q.status);
+                        o.put("resolutionText", q.resolutionText == null ? "" : q.resolutionText);
+                        o.put("requestedAt", q.requestedAt == null ? "" : q.requestedAt.toString());
+                        o.put("resolvedAt", q.resolvedAt == null ? "" : q.resolvedAt.toString());
+                        arr.add(o);
+                    }
+                    ObjectNode res = mapper.createObjectNode();
+                    res.put("success", true);
+                    res.set("queries", arr);
+                    sendJsonResponse(exchange, 200, res);
+                } catch (Exception e) {
+                    sendJsonResponse(exchange, 500, errorJson("Error retrieving queries: " + e.getMessage()));
+                }
+                return;
+            }
+
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJsonResponse(exchange, 400, errorJson("POST required"));
+                sendJsonResponse(exchange, 400, errorJson("GET or POST required"));
                 return;
             }
             Map<String, String> body = parseJsonBody(exchange);
             String userId = body.get("userId");
             String subject = body.get("subject");
-            String category = body.get("category");
+            String category = body.getOrDefault("category", "General");
             String message = body.get("message");
 
             try {
@@ -947,18 +1506,25 @@ public class WebServer {
             try (Connection conn = DatabaseConnection.getConnection()) {
                 // Users list
                 ArrayNode users = mapper.createArrayNode();
-                try (PreparedStatement stmt = conn.prepareStatement("SELECT user_id, first_name, last_name, email, phone, account_number, balance, aadhaar_number, otp_bypass FROM users")) {
+                try (PreparedStatement stmt = conn.prepareStatement("SELECT user_id, first_name, last_name, email, phone, account_number, balance, aadhaar_number, otp_bypass, otp_login_disabled, locker_access_disabled, is_online, last_login_time, last_logout_time, is_restricted, account_status FROM users")) {
                     ResultSet rs = stmt.executeQuery();
                     while (rs.next()) {
                         ObjectNode u = mapper.createObjectNode();
                         u.put("userId", rs.getString("user_id"));
-                        u.put("name", rs.getString("first_name") + " " + rs.getString("last_name"));
+                        u.put("name", (rs.getString("first_name") != null ? rs.getString("first_name") : "") + " " + (rs.getString("last_name") != null ? rs.getString("last_name") : ""));
                         u.put("email", rs.getString("email"));
                         u.put("phone", rs.getString("phone"));
                         u.put("accountNumber", rs.getString("account_number"));
                         u.put("balance", rs.getDouble("balance"));
                         u.put("aadhaar", rs.getString("aadhaar_number"));
                         u.put("otpBypass", rs.getBoolean("otp_bypass"));
+                        u.put("otpLoginDisabled", rs.getBoolean("otp_login_disabled"));
+                        u.put("lockerAccessDisabled", rs.getBoolean("locker_access_disabled"));
+                        u.put("isOnline", rs.getBoolean("is_online"));
+                        u.put("isRestricted", rs.getBoolean("is_restricted"));
+                        u.put("accountStatus", rs.getString("account_status") != null ? rs.getString("account_status") : (rs.getBoolean("is_restricted") ? "RESTRICTED" : "ACTIVE"));
+                        u.put("lastLogin", rs.getTimestamp("last_login_time") != null ? rs.getTimestamp("last_login_time").toString() : "");
+                        u.put("lastLogout", rs.getTimestamp("last_logout_time") != null ? rs.getTimestamp("last_logout_time").toString() : "");
                         users.add(u);
                     }
                 }
@@ -991,6 +1557,8 @@ public class WebServer {
                     ln.put("tenure", l.tenureMonths);
                     ln.put("status", l.status);
                     ln.put("purpose", l.purpose);
+                    ln.put("loanDocumentId", l.loanDocumentId != null ? l.loanDocumentId : 0);
+                    ln.put("loanDocumentName", l.loanDocumentName != null ? l.loanDocumentName : "");
                     loans.add(ln);
                 }
 
@@ -1041,6 +1609,41 @@ public class WebServer {
                     transactions.add(tn);
                 }
 
+                // Customer Login/Logout Activity Logs
+                ArrayNode loginLogs = mapper.createArrayNode();
+                try (PreparedStatement logStmt = conn.prepareStatement(
+                    "SELECT log_id, user_id, user_name, action, ip_address, status, timestamp FROM customer_login_logs ORDER BY timestamp DESC LIMIT 100")) {
+                    ResultSet logRs = logStmt.executeQuery();
+                    while (logRs.next()) {
+                        ObjectNode l = mapper.createObjectNode();
+                        l.put("logId", logRs.getInt("log_id"));
+                        l.put("userId", logRs.getString("user_id"));
+                        l.put("userName", logRs.getString("user_name"));
+                        l.put("action", logRs.getString("action"));
+                        l.put("ipAddress", logRs.getString("ip_address"));
+                        l.put("status", logRs.getString("status"));
+                        l.put("timestamp", logRs.getTimestamp("timestamp") != null ? logRs.getTimestamp("timestamp").toString() : "");
+                        loginLogs.add(l);
+                    }
+                }
+
+                // Real-time Fraud Alerts
+                ArrayNode fraudAlerts = mapper.createArrayNode();
+                List<bank.service.FraudDetectionService.FraudAlertRecord> faList =
+                    bank.service.FraudDetectionService.getSystemFraudAlerts();
+                for (bank.service.FraudDetectionService.FraudAlertRecord fa : faList) {
+                    ObjectNode fo = mapper.createObjectNode();
+                    fo.put("alertId", fa.alertId);
+                    fo.put("userId", fa.userId);
+                    fo.put("accountNumber", fa.accountNumber);
+                    fo.put("type", fa.type);
+                    fo.put("severity", fa.severity);
+                    fo.put("description", fa.description);
+                    fo.put("status", fa.status);
+                    fo.put("timestamp", fa.timestamp);
+                    fraudAlerts.add(fo);
+                }
+
                 ObjectNode res = mapper.createObjectNode();
                 res.put("success", true);
                 res.put("globalOtpBypass", isGlobalOtpBypass());
@@ -1050,6 +1653,8 @@ public class WebServer {
                 res.set("services", services);
                 res.set("queries", queries);
                 res.set("transactions", transactions);
+                res.set("loginLogs", loginLogs);
+                res.set("fraudAlerts", fraudAlerts);
                 sendJsonResponse(exchange, 200, res);
             } catch (Exception e) {
                 sendJsonResponse(exchange, 500, errorJson(e.getMessage()));
@@ -1112,6 +1717,34 @@ public class WebServer {
                     res.put("success", true);
                     res.put("message", "Toggled OTP Bypass for user: " + targetUser);
                     sendJsonResponse(exchange, 200, res);
+                } else if ("DISABLE_USER_OTP_LOGIN".equalsIgnoreCase(action) || "ENABLE_USER_OTP_LOGIN".equalsIgnoreCase(action)) {
+                    String targetUser = body.get("userId");
+                    boolean disable = "DISABLE_USER_OTP_LOGIN".equalsIgnoreCase(action);
+                    try (Connection conn = DatabaseConnection.getConnection();
+                         PreparedStatement stmt = conn.prepareStatement("UPDATE users SET otp_login_disabled = ? WHERE user_id = ?")) {
+                        stmt.setBoolean(1, disable);
+                        stmt.setString(2, targetUser);
+                        stmt.executeUpdate();
+                    }
+                    ObjectNode res = mapper.createObjectNode();
+                    res.put("success", true);
+                    res.put("otpLoginDisabled", disable);
+                    res.put("message", disable ? "OTP login disabled for user: " + targetUser : "OTP login enabled for user: " + targetUser);
+                    sendJsonResponse(exchange, 200, res);
+                } else if ("DISABLE_USER_LOCKER_ACCESS".equalsIgnoreCase(action) || "ENABLE_USER_LOCKER_ACCESS".equalsIgnoreCase(action)) {
+                    String targetUser = body.get("userId");
+                    boolean disable = "DISABLE_USER_LOCKER_ACCESS".equalsIgnoreCase(action);
+                    try (Connection conn = DatabaseConnection.getConnection();
+                         PreparedStatement stmt = conn.prepareStatement("UPDATE users SET locker_access_disabled = ? WHERE user_id = ?")) {
+                        stmt.setBoolean(1, disable);
+                        stmt.setString(2, targetUser);
+                        stmt.executeUpdate();
+                    }
+                    ObjectNode res = mapper.createObjectNode();
+                    res.put("success", true);
+                    res.put("lockerAccessDisabled", disable);
+                    res.put("message", disable ? "Locker access disabled for user: " + targetUser : "Locker access restored for user: " + targetUser);
+                    sendJsonResponse(exchange, 200, res);
                 } else if ("TOGGLE_GLOBAL_OTP_BYPASS".equalsIgnoreCase(action)) {
                     boolean current = isGlobalOtpBypass();
                     setGlobalOtpBypass(!current);
@@ -1126,6 +1759,14 @@ public class WebServer {
                     ObjectNode res = mapper.createObjectNode();
                     res.put("success", true);
                     res.put("message", "Loan #" + loanId + " approved!");
+                    sendJsonResponse(exchange, 200, res);
+                } else if ("REQUEST_MORE_LOAN_INFO".equalsIgnoreCase(action)) {
+                    int loanId = Integer.parseInt(body.get("loanId"));
+                    String note = body.getOrDefault("remarks", "Bank requires additional supporting documents before final review.");
+                    LoanService.requestMoreDocumentsForLoan(loanId, "admin", note);
+                    ObjectNode res = mapper.createObjectNode();
+                    res.put("success", true);
+                    res.put("message", "Loan #" + loanId + " moved to additional document review.");
                     sendJsonResponse(exchange, 200, res);
                 } else if ("REJECT_LOAN".equalsIgnoreCase(action)) {
                     int loanId = Integer.parseInt(body.get("loanId"));
@@ -1169,6 +1810,189 @@ public class WebServer {
                     res.put("success", true);
                     res.put("message", "Updated balance for " + targetUser + " to ₹" + newBalance);
                     sendJsonResponse(exchange, 200, res);
+                } else if ("CREATE_CUSTOMER".equalsIgnoreCase(action)) {
+                    String targetUser = body.get("userId");
+                    String password = body.get("password");
+                    String firstName = body.getOrDefault("firstName", "Customer");
+                    String lastName = body.getOrDefault("lastName", "");
+                    String email = body.get("email");
+                    String phone = body.get("phone");
+                    String aadhaar = body.get("aadhaar");
+                    double initialBalance = 0.0;
+                    try {
+                        if (body.get("initialBalance") != null && !body.get("initialBalance").trim().isEmpty()) {
+                            initialBalance = Double.parseDouble(body.get("initialBalance").trim());
+                        }
+                    } catch (Exception ignored) {}
+
+                    if (targetUser == null || targetUser.trim().isEmpty() || password == null || password.trim().isEmpty()) {
+                        sendJsonResponse(exchange, 400, errorJson("User ID and Password are required."));
+                        return;
+                    }
+
+                    String normalizedEmail = normalizeEmailForStorage(email);
+                    String normalizedPhone = (phone != null && phone.matches("\\d{10}")) ? phone : "N/A";
+                    long randAcc = (long)(Math.random() * 900000000000L) + 100000000000L;
+                    String accountNumber = String.valueOf(randAcc);
+                    String debitCard = "4532" + ((long)(Math.random() * 900000000000L) + 100000000000L);
+                    String cvv = String.format("%03d", (int)(Math.random() * 900 + 100));
+                    String upiId = buildUpiId(normalizedPhone);
+
+                    String docBase64 = body.get("documentBase64");
+                    String docFileName = body.getOrDefault("documentFileName", "admin_verified_id.pdf");
+
+                    try (Connection conn = DatabaseConnection.getConnection();
+                         PreparedStatement existingEmailStmt = conn.prepareStatement("SELECT user_id FROM users WHERE email = ?");
+                         PreparedStatement stmt = conn.prepareStatement(
+                             "INSERT INTO users (user_id, password, first_name, last_name, email, phone, aadhaar_number, account_number, balance, debit_card, card_expiry, cvv, upi_id, otp_bypass, is_online, is_restricted, account_status) " +
+                             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '12/32', ?, ?, FALSE, FALSE, FALSE, 'ACTIVE')")) {
+                        if (!"not available".equalsIgnoreCase(normalizedEmail)) {
+                            existingEmailStmt.setString(1, normalizedEmail);
+                            if (existingEmailStmt.executeQuery().next()) {
+                                sendJsonResponse(exchange, 400, errorJson("Email address is already registered."));
+                                return;
+                            }
+                        }
+
+                        stmt.setString(1, targetUser);
+                        stmt.setString(2, password);
+                        stmt.setString(3, firstName);
+                        stmt.setString(4, lastName);
+                        stmt.setString(5, normalizedEmail);
+                        stmt.setString(6, normalizedPhone);
+                        stmt.setString(7, aadhaar != null ? aadhaar.trim() : "");
+                        stmt.setString(8, accountNumber);
+                        stmt.setDouble(9, 0.0);
+                        stmt.setString(10, debitCard);
+                        stmt.setString(11, cvv);
+                        stmt.setString(12, upiId);
+                        stmt.executeUpdate();
+                    }
+
+                    // Save customer document if provided, or store bypassed document record
+                    try {
+                        byte[] docBytes = null;
+                        if (docBase64 != null && !docBase64.trim().isEmpty()) {
+                            if (docBase64.contains(",")) docBase64 = docBase64.substring(docBase64.indexOf(",") + 1);
+                            docBytes = Base64.getDecoder().decode(docBase64.trim());
+                        } else {
+                            docBytes = ("Admin Verified Account Authorization Document for " + targetUser).getBytes(StandardCharsets.UTF_8);
+                            docFileName = "admin_bypassed_kyc.txt";
+                        }
+                        DocumentService.DocumentInfo docInfo = DocumentService.saveDocumentBytes(targetUser, "IDENTITY_PROOF", docFileName, docBytes, null);
+                        DocumentService.attachDocumentToUser(docInfo.documentId, targetUser, accountNumber);
+                    } catch (Exception docEx) {
+                        System.err.println("Notice: Could not attach admin customer document: " + docEx.getMessage());
+                    }
+
+                    if (!"not available".equalsIgnoreCase(normalizedEmail) && normalizedEmail.contains("@")) {
+                        EmailService.sendAccountCreationEmailAsync(normalizedEmail, targetUser, accountNumber, firstName + " " + lastName, password, upiId);
+                    }
+
+                    ObjectNode res = mapper.createObjectNode();
+                    res.put("success", true);
+                    res.put("message", "Customer account " + accountNumber + " created successfully for " + targetUser + "!");
+                    res.put("accountNumber", accountNumber);
+                    sendJsonResponse(exchange, 200, res);
+                } else if ("ADD_MONEY".equalsIgnoreCase(action)) {
+                    String targetUser = body.get("userId");
+                    String amtStr = body.get("amount");
+                    String remarks = body.getOrDefault("remarks", "Admin Deposit Credit");
+
+                    if (targetUser == null || targetUser.trim().isEmpty() || amtStr == null) {
+                        sendJsonResponse(exchange, 400, errorJson("Valid User ID and amount are required."));
+                        return;
+                    }
+
+                    double amount;
+                    try {
+                        amount = Double.parseDouble(amtStr);
+                    } catch (NumberFormatException nfe) {
+                        sendJsonResponse(exchange, 400, errorJson("Invalid amount format."));
+                        return;
+                    }
+
+                    if (amount <= 0) {
+                        sendJsonResponse(exchange, 400, errorJson("Deposit amount must be greater than zero."));
+                        return;
+                    }
+
+                    String accountNumber = null;
+                    String email = null;
+                    double currentBal = 0.0;
+                    try (Connection conn = DatabaseConnection.getConnection();
+                         PreparedStatement stmt = conn.prepareStatement("SELECT email, account_number, balance FROM users WHERE user_id = ?")) {
+                        stmt.setString(1, targetUser);
+                        try (ResultSet rs = stmt.executeQuery()) {
+                            if (rs.next()) {
+                                email = rs.getString("email");
+                                accountNumber = rs.getString("account_number");
+                                currentBal = rs.getDouble("balance");
+                            } else {
+                                sendJsonResponse(exchange, 404, errorJson("Customer user not found: " + targetUser));
+                                return;
+                            }
+                        }
+                    }
+
+                    double newBalance = currentBal + amount;
+                    try (Connection conn = DatabaseConnection.getConnection();
+                         PreparedStatement upd = conn.prepareStatement("UPDATE users SET balance = ? WHERE user_id = ?")) {
+                        upd.setDouble(1, newBalance);
+                        upd.setString(2, targetUser);
+                        upd.executeUpdate();
+                    }
+
+                    String txnNo = "TXN" + System.currentTimeMillis() + (int)(Math.random() * 900 + 100);
+                    try (Connection conn = DatabaseConnection.getConnection();
+                         PreparedStatement txnStmt = conn.prepareStatement(
+                             "INSERT INTO account_transactions (transaction_no, from_user_id, from_account_number, to_user_id, to_account_number, channel, amount, remarks, status) " +
+                             "VALUES (?, 'ADMIN', 'BANK_TREASURY', ?, ?, 'ADMIN_CREDIT', ?, ?, 'SUCCESS')")) {
+                        txnStmt.setString(1, txnNo);
+                        txnStmt.setString(2, targetUser);
+                        txnStmt.setString(3, accountNumber != null ? accountNumber : "N/A");
+                        txnStmt.setDouble(4, amount);
+                        txnStmt.setString(5, remarks);
+                        txnStmt.executeUpdate();
+                    }
+
+                    if (email != null && !email.trim().isEmpty() && email.contains("@")) {
+                        EmailService.sendCreditAlertWithTxnEmailAsync(email.trim(), targetUser, accountNumber != null ? accountNumber : targetUser, amount, newBalance, txnNo, "ADMIN_CREDIT", remarks);
+                    }
+
+                    ObjectNode res = mapper.createObjectNode();
+                    res.put("success", true);
+                    res.put("message", "Credited ₹" + String.format("%.2f", amount) + " to account " + accountNumber + " (Txn ID: " + txnNo + ")");
+                    res.put("transactionNo", txnNo);
+                    res.put("newBalance", newBalance);
+                    sendJsonResponse(exchange, 200, res);
+                } else if ("RESTRICT_USER".equalsIgnoreCase(action) || "UNRESTRICT_USER".equalsIgnoreCase(action)) {
+                    String targetUser = body.get("userId");
+                    boolean shouldRestrict = "RESTRICT_USER".equalsIgnoreCase(action) || "true".equalsIgnoreCase(body.get("restricted"));
+                    if (targetUser == null || targetUser.trim().isEmpty()) {
+                        sendJsonResponse(exchange, 400, errorJson("Target userId is required."));
+                        return;
+                    }
+
+                    try (Connection conn = DatabaseConnection.getConnection();
+                         PreparedStatement stmt = conn.prepareStatement(
+                             "UPDATE users SET is_restricted = ?, account_status = ? WHERE user_id = ?")) {
+                        stmt.setBoolean(1, shouldRestrict);
+                        stmt.setString(2, shouldRestrict ? "RESTRICTED" : "ACTIVE");
+                        stmt.setString(3, targetUser);
+                        int updated = stmt.executeUpdate();
+                        if (updated > 0) {
+                            ObjectNode res = mapper.createObjectNode();
+                            res.put("success", true);
+                            res.put("isRestricted", shouldRestrict);
+                            res.put("message", shouldRestrict
+                                ? "Customer " + targetUser + " access has been RESTRICTED. Account frozen."
+                                : "Customer " + targetUser + " access has been RESTORED (Active).");
+                            sendJsonResponse(exchange, 200, res);
+                        } else {
+                            sendJsonResponse(exchange, 404, errorJson("User not found: " + targetUser));
+                        }
+                    }
                 } else {
                     sendJsonResponse(exchange, 400, errorJson("Unknown admin action"));
                 }
@@ -1243,6 +2067,106 @@ public class WebServer {
                 }
             } catch (Exception e) {
                 sendJsonResponse(exchange, 500, errorJson("Action failed: " + e.getMessage()));
+            }
+        }
+    }
+
+    private static class CustomerDocumentUploadHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJsonResponse(exchange, 400, errorJson("POST required"));
+                return;
+            }
+            Map<String, String> body = parseJsonBody(exchange);
+            String userId = body.get("userId");
+            String docType = body.getOrDefault("documentType", "GENERAL_VERIFICATION");
+            String fileName = body.getOrDefault("fileName", "document.pdf");
+            String fileBase64 = body.get("fileBase64");
+
+            if (userId == null || userId.trim().isEmpty()) {
+                sendJsonResponse(exchange, 400, errorJson("User ID is required."));
+                return;
+            }
+            if (fileBase64 == null || fileBase64.trim().isEmpty()) {
+                sendJsonResponse(exchange, 400, errorJson("File content is required."));
+                return;
+            }
+
+            try {
+                if (fileBase64.contains(",")) {
+                    fileBase64 = fileBase64.substring(fileBase64.indexOf(",") + 1);
+                }
+                byte[] bytes = Base64.getDecoder().decode(fileBase64.trim());
+
+                // Detect mime type
+                String mimeType = "application/pdf";
+                String lowerName = fileName.toLowerCase();
+                if (lowerName.endsWith(".png")) mimeType = "image/png";
+                else if (lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg")) mimeType = "image/jpeg";
+                else if (lowerName.endsWith(".txt")) mimeType = "text/plain";
+
+                DocumentService.DocumentInfo docInfo = DocumentService.saveDocumentBytes(userId, docType, fileName, bytes, mimeType);
+
+                // Fetch customer's account number to attach
+                String accountNumber = null;
+                try (Connection conn = DatabaseConnection.getConnection();
+                     PreparedStatement stmt = conn.prepareStatement("SELECT account_number FROM users WHERE user_id = ?")) {
+                    stmt.setString(1, userId);
+                    ResultSet rs = stmt.executeQuery();
+                    if (rs.next()) {
+                        accountNumber = rs.getString("account_number");
+                    }
+                }
+
+                if (accountNumber != null) {
+                    DocumentService.attachDocumentToUser(docInfo.documentId, userId, accountNumber);
+                }
+
+                ObjectNode res = mapper.createObjectNode();
+                res.put("success", true);
+                res.put("message", "Document '" + fileName + "' uploaded successfully!");
+                res.put("documentId", docInfo.documentId);
+                res.put("fileName", docInfo.fileName);
+                res.put("mimeType", docInfo.mimeType);
+                res.put("fileSize", docInfo.fileSize);
+                sendJsonResponse(exchange, 200, res);
+            } catch (Exception e) {
+                sendJsonResponse(exchange, 500, errorJson("Failed to upload document: " + e.getMessage()));
+            }
+        }
+    }
+
+    private static class CustomerDocumentsListHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            String query = exchange.getRequestURI().getQuery();
+            String userId = getQueryParam(query, "userId");
+
+            if (userId == null || userId.trim().isEmpty()) {
+                sendJsonResponse(exchange, 400, errorJson("Missing userId query parameter"));
+                return;
+            }
+
+            try {
+                List<DocumentService.DocumentInfo> docList = DocumentService.getUserDocuments(userId);
+                ArrayNode array = mapper.createArrayNode();
+                for (DocumentService.DocumentInfo doc : docList) {
+                    ObjectNode item = mapper.createObjectNode();
+                    item.put("documentId", doc.documentId);
+                    item.put("fileName", doc.fileName);
+                    item.put("mimeType", doc.mimeType);
+                    item.put("fileSize", doc.fileSize);
+                    item.put("uploadedAt", doc.uploadedAt != null ? doc.uploadedAt.toString() : "");
+                    array.add(item);
+                }
+
+                ObjectNode res = mapper.createObjectNode();
+                res.put("success", true);
+                res.set("documents", array);
+                sendJsonResponse(exchange, 200, res);
+            } catch (Exception e) {
+                sendJsonResponse(exchange, 500, errorJson("Failed to fetch documents: " + e.getMessage()));
             }
         }
     }

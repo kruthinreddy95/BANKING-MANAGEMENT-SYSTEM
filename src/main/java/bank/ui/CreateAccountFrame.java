@@ -38,11 +38,7 @@ public class CreateAccountFrame extends JFrame {
         setLocationRelativeTo(null);
         
         JPanel mainPanel = new JPanel(new GridBagLayout());
-        mainPanel.setBackground(new Color(30, 41, 59)); // Solid Slate #1E293B
-        mainPanel.setBorder(BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(new Color(51, 65, 85), 1),
-            BorderFactory.createEmptyBorder(20, 24, 20, 24)
-        ));
+        Theme.styleCard(mainPanel);
 
         GridBagConstraints gbc = new GridBagConstraints();
         gbc.insets = new Insets(6, 6, 6, 6);
@@ -51,8 +47,8 @@ public class CreateAccountFrame extends JFrame {
         // Title
         gbc.gridx = 0; gbc.gridy = 0; gbc.gridwidth = 2;
         JLabel titleLabel = new JLabel("SOUND — Open New Account");
-        titleLabel.setFont(new Font("SansSerif", Font.BOLD, 20));
-        titleLabel.setForeground(new Color(99, 102, 241)); // Indigo Accent
+        titleLabel.setFont(Theme.FONT_TITLE);
+        titleLabel.setForeground(Theme.COLOR_TEXT_PRIMARY);
         mainPanel.add(titleLabel, gbc);
 
         // Document upload section
@@ -64,21 +60,21 @@ public class CreateAccountFrame extends JFrame {
         
         gbc.gridy = 2;
         documentStatusLabel = new JLabel("No document selected");
-        documentStatusLabel.setFont(new Font("SansSerif", Font.PLAIN, 12));
-        documentStatusLabel.setForeground(new Color(148, 163, 184));
+        documentStatusLabel.setFont(Theme.FONT_SMALL);
+        documentStatusLabel.setForeground(Theme.COLOR_TEXT_SECONDARY);
         mainPanel.add(documentStatusLabel, gbc);
         
         // Facial Verification Section
         gbc.gridy = 3;
-        verifyFaceButton = new JButton("📷 Perform AI Facial Verification (Webcam Selfie vs Aadhaar)");
+        verifyFaceButton = new JButton("Perform Facial Verification (Webcam Selfie vs Aadhaar)");
         styleSecondaryButton(verifyFaceButton);
         verifyFaceButton.addActionListener(e -> performFacialVerification());
         mainPanel.add(verifyFaceButton, gbc);
 
         gbc.gridy = 4;
         faceStatusLabel = new JLabel("Facial Verification: Pending (Upload document & click button above)");
-        faceStatusLabel.setFont(new Font("SansSerif", Font.PLAIN, 12));
-        faceStatusLabel.setForeground(new Color(245, 158, 11)); // Amber
+        faceStatusLabel.setFont(Theme.FONT_SMALL);
+        faceStatusLabel.setForeground(Theme.COLOR_WARNING);
         mainPanel.add(faceStatusLabel, gbc);
 
         gbc.gridwidth = 1;
@@ -87,6 +83,8 @@ public class CreateAccountFrame extends JFrame {
         nameField = new JTextField(20); styleInputField(nameField);
         dobField = new JTextField(20); styleInputField(dobField);
         genderCombo = new JComboBox<>(new String[]{"Male", "Female", "Other"});
+        genderCombo.setFont(Theme.FONT_BODY);
+        genderCombo.setBackground(Theme.COLOR_SURFACE);
         aadhaarNumberField = new JTextField(20); styleInputField(aadhaarNumberField);
         addressField = new JTextField(20); styleInputField(addressField);
         pincodeField = new JTextField(20); styleInputField(pincodeField);
@@ -126,11 +124,12 @@ public class CreateAccountFrame extends JFrame {
         mainPanel.add(backButton, gbc);
         
         JPanel root = new JPanel(new GridBagLayout());
-        root.setBackground(new Color(15, 23, 42)); // Deep Slate #0F172A
+        root.setBackground(Theme.COLOR_BG);
         root.add(mainPanel);
 
         JScrollPane scrollPane = new JScrollPane(root);
-        scrollPane.getViewport().setBackground(new Color(15, 23, 42));
+        scrollPane.getViewport().setBackground(Theme.COLOR_BG);
+        scrollPane.setBorder(null);
         add(scrollPane);
     }
     
@@ -163,12 +162,19 @@ public class CreateAccountFrame extends JFrame {
             if (compDialog.isVerificationConfirmed()) {
                 verifiedLiveFace = livePhoto;
                 isFaceVerified = true;
-                faceStatusLabel.setText(String.format("✓ Facial Verification PASSED! (Match Score: %.1f%%)", compDialog.getSimilarityScore() * 100.0));
-                faceStatusLabel.setForeground(new Color(16, 185, 129));
+                String engineTag = compDialog.wasAIServiceUsed() ? "AI ArcFace" : "Structural";
+                String livenessTag = "";
+                bank.service.FaceVerificationService.LivenessAIResult liveness = compDialog.getLivenessResult();
+                if (liveness != null) {
+                    livenessTag = liveness.isLive ? " | Liveness: ✓ LIVE" : " | Liveness: ⚠ CHECK";
+                }
+                faceStatusLabel.setText(String.format("Facial Verification Passed (Score: %.1f%%%s)",
+                        compDialog.getSimilarityScore() * 100.0, livenessTag));
+                faceStatusLabel.setForeground(Theme.COLOR_SUCCESS);
             } else {
                 isFaceVerified = false;
-                faceStatusLabel.setText("✗ Facial Verification Failed / Not Confirmed.");
-                faceStatusLabel.setForeground(new Color(239, 68, 68));
+                faceStatusLabel.setText("Facial Verification Failed / Not Confirmed.");
+                faceStatusLabel.setForeground(Theme.COLOR_ERROR);
             }
         } catch (Exception ex) {
             JOptionPane.showMessageDialog(this, "Error during face verification: " + ex.getMessage(),
@@ -291,8 +297,8 @@ public class CreateAccountFrame extends JFrame {
             pincodeField.setText(extractedAccountData.has("pincode") ? extractedAccountData.get("pincode").asText("") : "");
             
             // Lock extracted Aadhaar document fields to prevent modification
-            Color lockedBg = new Color(30, 41, 59);
-            Color lockedFg = new Color(203, 213, 225);
+            Color lockedBg = Theme.COLOR_SURFACE_SUB;
+            Color lockedFg = Theme.COLOR_TEXT_SECONDARY;
             
             nameField.setEditable(false);
             nameField.setBackground(lockedBg);
@@ -333,8 +339,8 @@ public class CreateAccountFrame extends JFrame {
             phoneField.setEnabled(true);
             phoneField.setEditable(true);
             
-            documentStatusLabel.setText("✓ Document KYC Locked & Verified. Enter your desired User ID, Password, Email & Phone.");
-            documentStatusLabel.setForeground(new Color(16, 185, 129));
+            documentStatusLabel.setText("Document KYC verified. Enter your desired User ID, Password, Email & Phone.");
+            documentStatusLabel.setForeground(Theme.COLOR_SUCCESS);
         }
         userIdField.setEnabled(true);
         passwordField.setEnabled(true);
@@ -351,8 +357,8 @@ public class CreateAccountFrame extends JFrame {
         gbc.gridx = 0; gbc.gridy = row;
         gbc.gridwidth = 1;
         JLabel lbl = new JLabel(label);
-        lbl.setFont(new Font("SansSerif", Font.BOLD, 12));
-        lbl.setForeground(new Color(248, 250, 252));
+        lbl.setFont(Theme.FONT_BODY);
+        lbl.setForeground(Theme.COLOR_TEXT_PRIMARY);
         panel.add(lbl, gbc);
         
         gbc.gridx = 1;
@@ -595,28 +601,14 @@ public class CreateAccountFrame extends JFrame {
     }
 
     private void styleInputField(JTextField field) {
-        field.setBackground(new Color(15, 23, 42));
-        field.setForeground(new Color(248, 250, 252));
-        field.setCaretColor(new Color(248, 250, 252));
-        field.setBorder(BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(new Color(51, 65, 85), 1),
-            BorderFactory.createEmptyBorder(6, 10, 6, 10)
-        ));
+        Theme.styleInputField(field);
     }
 
     private void stylePrimaryButton(JButton btn) {
-        btn.setBackground(new Color(99, 102, 241));
-        btn.setForeground(Color.WHITE);
-        btn.setFont(new Font("SansSerif", Font.BOLD, 12));
-        btn.setFocusPainted(false);
-        btn.setBorder(BorderFactory.createEmptyBorder(8, 14, 8, 14));
+        Theme.stylePrimaryButton(btn);
     }
 
     private void styleSecondaryButton(JButton btn) {
-        btn.setBackground(new Color(51, 65, 85));
-        btn.setForeground(new Color(248, 250, 252));
-        btn.setFont(new Font("SansSerif", Font.BOLD, 12));
-        btn.setFocusPainted(false);
-        btn.setBorder(BorderFactory.createEmptyBorder(6, 12, 6, 12));
+        Theme.styleSecondaryButton(btn);
     }
 }

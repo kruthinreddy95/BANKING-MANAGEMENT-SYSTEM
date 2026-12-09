@@ -1,0 +1,15 @@
+# Banking System — AI Facial Verification & KYC Microservice Dependencies
+
+fastapi>=0.100.0
+uvicorn[standard]>=0.22.0
+python-multipart>=0.0.6
+insightface>=0.7.3
+onnxruntime>=1.15.0
+# Note: For CUDA GPU acceleration, replace onnxruntime with:
+# onnxruntime-gpu>=1.15.0
+opencv-python-headless>=4.8.0.74
+numpy>=1.24.0
+pydantic>=2.0.0
+pillow>=10.0.0
+ultralytics>=8.0.0
+PyMuPDF>=1.23.0

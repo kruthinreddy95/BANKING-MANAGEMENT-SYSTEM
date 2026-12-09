@@ -26,9 +26,9 @@ Add the following environment variables in your terminal or `~/.zshrc`:
 # Append to ~/.zshrc
 export BANK_SMTP_HOST="smtp.gmail.com"
 export BANK_SMTP_PORT="587"
-export BANK_SMTP_USER="your-email@gmail.com"
+export BANK_SMTP_USER="banking.sound@gmail.com"
 export BANK_SMTP_PASSWORD="your-16-char-app-password"
-export BANK_FROM_EMAIL="your-email@gmail.com"
+export BANK_FROM_EMAIL="banking.sound@gmail.com"
 ```
 
 Save and run:
